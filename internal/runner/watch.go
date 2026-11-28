@@ -47,6 +47,11 @@ func (r *Runner) watch(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		// A TV that runs the app is never connected to, so there is nothing to keep reachable; its own
+		// check-ins are what say it is alive (agentapi.CheckSilence).
+		if r.Store.HasAgent(d.ID) {
+			continue
+		}
 		// A TV that was never connected to has nothing to keep reachable yet, and nobody to alarm.
 		if _, ok := r.Store.DeviceInfo(d.ID); !ok {
 			continue

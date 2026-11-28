@@ -69,6 +69,15 @@ type Config struct {
 	// page. Empty (the default) allows any repository.
 	PatchSourcesAllowedOwners []string
 
+	// AgentAPK is the TV Patcher app the image carries, served at /agent.apk and used to update the
+	// agent on the TVs. Empty or missing means no agent is offered.
+	AgentAPK string
+	// AgentInterval is how often an agent on a TV asks this server for work (the TV may override it).
+	AgentInterval time.Duration
+	// AgentAlertAfter is how long an enrolled TV may go without checking in before a message says so
+	// (0 = never). A TV that is switched off looks the same, hence the long default.
+	AgentAlertAfter time.Duration
+
 	TelegramToken string
 	TelegramChat  string
 	GitHubToken   string
@@ -122,8 +131,15 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		TelegramToken:             def("TELEGRAM_BOT_TOKEN", ""),
 		TelegramChat:              def("TELEGRAM_CHAT_ID", ""),
 		GitHubToken:               def("GITHUB_TOKEN", ""),
+		AgentAPK:                  def("TVAGENT_APK", "/opt/tvagent/tvagent.apk"),
 	}
 	var err error
+	if c.AgentInterval, err = time.ParseDuration(def("AGENT_INTERVAL", "1h")); err != nil || c.AgentInterval < 15*time.Minute {
+		return c, fmt.Errorf("AGENT_INTERVAL must be a duration of at least 15m (e.g. 1h): %q", getenv("AGENT_INTERVAL"))
+	}
+	if c.AgentAlertAfter, err = time.ParseDuration(def("AGENT_ALERT_AFTER", "26h")); err != nil || c.AgentAlertAfter < 0 {
+		return c, fmt.Errorf("AGENT_ALERT_AFTER must be 0 (never) or a duration (e.g. 26h): %q", getenv("AGENT_ALERT_AFTER"))
+	}
 	if c.Interval, err = time.ParseDuration(def("INTERVAL", "6h")); err != nil || c.Interval < time.Minute {
 		return c, fmt.Errorf("INTERVAL must be a duration of at least 1m (e.g. 6h): %q", getenv("INTERVAL"))
 	}

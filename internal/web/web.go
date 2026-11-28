@@ -56,10 +56,13 @@ type Notifier interface {
 
 // Server serves the API and the page.
 type Server struct {
-	Store               *store.Store
-	Backend             Backend
-	Log                 interface{ Lines() []string }
-	Notifier            Notifier // nil when messages are not set up
+	Store    *store.Store
+	Backend  Backend
+	Log      interface{ Lines() []string }
+	Notifier Notifier // nil when messages are not set up
+	// Agent serves what the app on each TV talks to (/agent/ and /agent.apk). It has its own token
+	// authentication and is not behind the page's Origin and JSON checks. Nil turns it off.
+	Agent               http.Handler
 	Version             string
 	AllowedHostSuffixes []string
 	// AllowedOwners restricts patch sources added from the page to these GitHub owners
@@ -95,7 +98,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/devices/{id}/test", s.testDevice)
 	mux.HandleFunc("POST /api/run", s.run)
 	mux.HandleFunc("POST /api/notify/test", s.notifyTest)
-	return s.guard(mux)
+	mux.HandleFunc("POST /api/enrollments/{id}/approve", s.approveEnrollment)
+	mux.HandleFunc("DELETE /api/devices/{id}/agent", s.revokeAgent)
+	mux.HandleFunc("POST /api/devices/{id}/agent/sendlog", s.agentSendLog)
+	mux.HandleFunc("GET /api/devices/{id}/agent/log", s.agentLog)
+	guarded := s.guard(mux)
+	if s.Agent == nil {
+		return guarded
+	}
+	root := http.NewServeMux()
+	root.Handle("/agent/", s.Agent)
+	root.Handle("GET /agent.apk", s.Agent)
+	root.Handle("/", guarded)
+	return root
 }
 
 // guard rejects requests that look like they come from another web page: a Host that is not
@@ -265,6 +280,17 @@ type deviceRow struct {
 	Info      *store.DeviceInfo        `json:"info,omitempty"` // CPU list and Android level, once reached
 	Is64      bool                     `json:"is64"`
 	Plan      map[string]appPlan       `json:"plan"` // what the next run does for each app
+	Agent     *agentRow                `json:"agent,omitempty"`
+	Wanted    map[string]string        `json:"wanted,omitempty"` // package -> version queued for the TV to take
+}
+
+// agentRow is what the page shows about a TV's app.
+type agentRow struct {
+	EnrolledAt string             `json:"enrolled_at"`
+	LastSeen   string             `json:"last_seen,omitempty"`
+	Version    int                `json:"version,omitempty"`
+	SendLog    bool               `json:"send_log,omitempty"`
+	Report     *store.AgentReport `json:"report,omitempty"`
 }
 
 // appPlan says what the next run does for one app on one device.
@@ -361,6 +387,13 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		if info, ok := s.Store.DeviceInfo(d.ID); ok {
 			row.Info, row.Is64 = &info, abi.Is64(info.ABIs)
 		}
+		if a, ok := s.Store.Agent(d.ID); ok {
+			row.Agent = &agentRow{EnrolledAt: a.EnrolledAt, LastSeen: a.LastSeen, Version: a.Version, SendLog: a.SendLog, Report: a.Report}
+			row.Wanted = map[string]string{}
+			for pkg, w := range s.Store.Desired(d.ID) {
+				row.Wanted[pkg] = w.APKVersion
+			}
+		}
 		for _, e := range row.Effective {
 			in, ok := s.Store.Install(d.ID, e.Package)
 			if ok {
@@ -378,6 +411,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		devs = append(devs, row)
 	}
 	out["devices"] = devs
+	out["enrollments"] = s.Store.Enrollments(time.Now())
 	setRows := make([]setRow, 0, len(settings.Sets))
 	for _, set := range settings.Sets {
 		row := setRow{AppSet: set, Devices: []string{}}
@@ -963,4 +997,57 @@ func sortedCopy(s []string) []string {
 	c := slices.Clone(s)
 	slices.Sort(c)
 	return c
+}
+
+// approveEnrollment pairs a TV that is showing a code: the person types the code, and either picks
+// the device it belongs to or lets a new one be made from the name the TV gave.
+func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code     string `json:"code"`
+		DeviceID string `json:"device_id"`
+		Name     string `json:"name"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	dev, err := s.Store.ApproveEnrollment(r.PathValue("id"), in.Code, in.DeviceID, in.Name, time.Now())
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, store.ErrBadCode) {
+			code = http.StatusForbidden
+		}
+		fail(w, code, err.Error())
+		return
+	}
+	slog.Info("TV approved", "device", dev.ID)
+	writeJSON(w, http.StatusOK, dev)
+}
+
+func (s *Server) revokeAgent(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.RevokeAgent(r.PathValue("id")); err != nil {
+		fail(w, http.StatusNotFound, err.Error())
+		return
+	}
+	slog.Info("TV unpaired", "device", r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// agentSendLog asks the TV for its debug log at its next check; it goes to Telegram and to this page.
+func (s *Server) agentSendLog(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.UpdateAgent(r.PathValue("id"), func(a *store.Agent) { a.SendLog = true }); err != nil {
+		fail(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
+}
+
+func (s *Server) agentLog(w http.ResponseWriter, r *http.Request) {
+	text, ok := s.Store.AgentLog(r.PathValue("id"))
+	if !ok {
+		fail(w, http.StatusNotFound, "this TV has not uploaded a log yet")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, text)
 }

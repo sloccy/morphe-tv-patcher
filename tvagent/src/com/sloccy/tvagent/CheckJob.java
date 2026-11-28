@@ -1,0 +1,39 @@
+package com.sloccy.tvagent;
+
+import android.app.job.JobParameters;
+import android.app.job.JobService;
+
+/** Runs a check in the background: every interval, after boot, and a few minutes after one that could not get through. */
+public final class CheckJob extends JobService {
+    private static final int MAX_RETRIES = 3;
+
+    @Override
+    public boolean onStartJob(JobParameters p) {
+        final int id = p.getJobId();
+        new Thread(() -> {
+            Prefs prefs = new Prefs(this);
+            String why = id == Scheduler.PERIODIC ? "scheduled" : id == Scheduler.NOW ? "after boot or pairing" : "retry";
+            boolean ok;
+            try {
+                ok = Checker.run(this, why + " (job " + id + ")", false, null);
+            } catch (Throwable t) {
+                ok = false;
+            }
+            // a check that could not reach the server is tried again soon, a few times, before waiting for the next period
+            int tries = prefs.getInt("retries", 0);
+            if (!ok && prefs.getInt("server_fails", 0) > 0 && tries < MAX_RETRIES) {
+                prefs.putInt("retries", tries + 1);
+                Scheduler.now(this, Scheduler.RETRY, (5L << tries) * 60_000L);
+            } else if (ok || prefs.getInt("server_fails", 0) == 0) {
+                prefs.putInt("retries", 0);
+            }
+            jobFinished(p, false);
+        }, "check").start();
+        return true;
+    }
+
+    @Override
+    public boolean onStopJob(JobParameters p) {
+        return false;
+    }
+}

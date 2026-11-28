@@ -1,0 +1,188 @@
+package com.sloccy.tvagent;
+
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInstaller;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Installs and uninstalls through PackageInstaller. The system answers each request with a broadcast
+ * to {@link ResultReceiver}, which hands the answer back here by the request's token.
+ *
+ * An update of an app this app installed itself is silent (Android 12+). Anything else comes back
+ * as "needs the person to confirm": a check running in the background records that and moves on,
+ * and a check the person started from the app shows the system's own dialog on the TV.
+ */
+final class Installer {
+    private Installer() {}
+
+    /** Shows the system's confirmation screen. Null in a background check. */
+    interface Launcher {
+        void launch(Intent confirm);
+    }
+
+    static final class Result {
+        int status = Integer.MIN_VALUE; // PackageInstaller.STATUS_*
+        String message = "";
+        String other = "";              // EXTRA_OTHER_PACKAGE_NAME: the app that is in the way
+        boolean timedOut;
+        boolean needsUser;              // it wanted a confirmation, and nobody was there to give it
+
+        boolean ok() { return status == PackageInstaller.STATUS_SUCCESS; }
+
+        /** Android refuses to replace the app: other signing key, or an older version. Only an uninstall gets past it. */
+        boolean needsUninstall() {
+            String m = message.toUpperCase(java.util.Locale.ROOT);
+            return status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                    || m.contains("UPDATE_INCOMPATIBLE") || m.contains("VERSION_DOWNGRADE")
+                    || m.contains("INCONSISTENT_CERTIFICATES") || m.contains("SIGNATURES_DO_NOT_MATCH");
+        }
+
+        @Override public String toString() {
+            return "status=" + status + " (" + name(status) + ") message=\"" + message + "\"" + (other.isEmpty() ? "" : " other=" + other)
+                    + (timedOut ? " TIMED OUT" : "") + (needsUser ? " needsUser" : "");
+        }
+    }
+
+    static String name(int s) {
+        switch (s) {
+            case PackageInstaller.STATUS_SUCCESS: return "SUCCESS";
+            case PackageInstaller.STATUS_PENDING_USER_ACTION: return "PENDING_USER_ACTION";
+            case PackageInstaller.STATUS_FAILURE: return "FAILURE";
+            case PackageInstaller.STATUS_FAILURE_BLOCKED: return "FAILURE_BLOCKED";
+            case PackageInstaller.STATUS_FAILURE_ABORTED: return "FAILURE_ABORTED";
+            case PackageInstaller.STATUS_FAILURE_INVALID: return "FAILURE_INVALID";
+            case PackageInstaller.STATUS_FAILURE_CONFLICT: return "FAILURE_CONFLICT";
+            case PackageInstaller.STATUS_FAILURE_STORAGE: return "FAILURE_STORAGE";
+            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: return "FAILURE_INCOMPATIBLE";
+            default: return "?";
+        }
+    }
+
+    private static final class Wait {
+        final CompletableFuture<Result> done = new CompletableFuture<>();
+        final Launcher launcher;
+        final AgentLog log;
+        final int session; // -1 for an uninstall
+
+        Wait(Launcher l, AgentLog log, int session) {
+            launcher = l;
+            this.log = log;
+            this.session = session;
+        }
+    }
+
+    private static final ConcurrentHashMap<Integer, Wait> WAITING = new ConcurrentHashMap<>();
+    private static final AtomicInteger TOKENS = new AtomicInteger(1000);
+    static final String ACTION = "com.sloccy.tvagent.RESULT";
+    private static final long PATIENCE_MINUTES = 10;
+
+    /** Installs apk as pkg. Blocks until the system has answered (or ten minutes pass). */
+    static Result install(Context c, File apk, String pkg, Launcher launcher, AgentLog log) throws Exception {
+        PackageInstaller pi = c.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        p.setAppPackageName(pkg);
+        p.setSize(apk.length());
+        p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        int session = pi.createSession(p);
+        int token = TOKENS.incrementAndGet();
+        Wait w = new Wait(launcher, log, session);
+        WAITING.put(token, w);
+        log.line("install session " + session + " for " + pkg + ": " + apk.length() + " bytes, user action not required, token " + token);
+        try {
+            try (PackageInstaller.Session s = pi.openSession(session)) {
+                try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("base.apk", 0, apk.length())) {
+                    byte[] buf = new byte[256 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    s.fsync(out);
+                }
+                s.commit(callback(c, token).getIntentSender());
+            }
+            return await(w, token, pi);
+        } finally {
+            WAITING.remove(token);
+        }
+    }
+
+    /** Uninstalls pkg. Always shows the system's confirmation, so it needs a launcher. */
+    static Result uninstall(Context c, String pkg, Launcher launcher, AgentLog log) throws Exception {
+        PackageInstaller pi = c.getPackageManager().getPackageInstaller();
+        int token = TOKENS.incrementAndGet();
+        Wait w = new Wait(launcher, log, -1);
+        WAITING.put(token, w);
+        log.line("uninstalling " + pkg + ", token " + token);
+        try {
+            pi.uninstall(pkg, callback(c, token).getIntentSender());
+            return await(w, token, pi);
+        } finally {
+            WAITING.remove(token);
+        }
+    }
+
+    private static PendingIntent callback(Context c, int token) {
+        Intent i = new Intent(ACTION).setClass(c, ResultReceiver.class).putExtra("token", token);
+        // mutable: the system adds the status, message and confirmation intent to it
+        return PendingIntent.getBroadcast(c, token, i, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private static Result await(Wait w, int token, PackageInstaller pi) throws Exception {
+        try {
+            return w.done.get(PATIENCE_MINUTES, TimeUnit.MINUTES);
+        } catch (java.util.concurrent.TimeoutException e) {
+            Result r = new Result();
+            r.timedOut = true;
+            r.message = "no answer from Android after " + PATIENCE_MINUTES + " minutes";
+            if (w.session >= 0) {
+                try { pi.abandonSession(w.session); } catch (Exception ignored) { /* already gone */ }
+            }
+            return r;
+        }
+    }
+
+    /** Called by {@link ResultReceiver} with what the system said. */
+    static void answer(Context c, Intent i) {
+        int token = i.getIntExtra("token", -1);
+        Wait w = WAITING.get(token);
+        int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        String msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        String other = i.getStringExtra(PackageInstaller.EXTRA_OTHER_PACKAGE_NAME);
+        int legacy = i.getIntExtra("android.content.pm.extra.LEGACY_STATUS", Integer.MIN_VALUE);
+        if (w == null) return; // nobody is waiting (the process was restarted): nothing to tell
+        w.log.line("system answered: status=" + status + " (" + name(status) + ") message=\"" + msg + "\" other=" + other
+                + " legacy=" + legacy + " session=" + i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1));
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            @SuppressWarnings("deprecation") // the typed form needs Android 13; this app runs on 12
+            Intent confirm = (Intent) i.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (w.launcher != null && confirm != null) {
+                w.log.line("showing the confirmation on the TV");
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                w.launcher.launch(confirm); // the real answer follows after the person decides
+                return;
+            }
+            Result r = new Result();
+            r.status = status;
+            r.message = msg == null ? "" : msg;
+            r.needsUser = true;
+            if (w.session >= 0) {
+                try { c.getPackageManager().getPackageInstaller().abandonSession(w.session); } catch (Exception ignored) { /* gone */ }
+            }
+            w.done.complete(r);
+            return;
+        }
+        Result r = new Result();
+        r.status = status;
+        r.message = (msg == null ? "" : msg) + (legacy != Integer.MIN_VALUE ? " (legacy " + legacy + ")" : "");
+        r.other = other == null ? "" : other;
+        w.done.complete(r);
+    }
+}

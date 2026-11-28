@@ -1,0 +1,253 @@
+package agentapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sloccy/morphe-tv-patcher/internal/store"
+)
+
+type rig struct {
+	t   *testing.T
+	st  *store.Store
+	srv *Server
+	h   http.Handler
+	now time.Time
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, st: st, now: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+	r.srv = &Server{Store: st, Version: "test", Now: func() time.Time { return r.now }, Interval: time.Hour,
+		TelegramToken: "tg-token", TelegramChat: "42"}
+	r.h = r.srv.Handler()
+	return r
+}
+
+func (r *rig) do(method, path, token string, body any, hdr ...string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	var rd *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	} else {
+		rd = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequestWithContext(context.Background(), method, path, rd)
+	req.RemoteAddr = "192.168.1.50:41000"
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	w := httptest.NewRecorder()
+	r.h.ServeHTTP(w, req)
+	return w
+}
+
+// pair runs the whole pairing the way the app and the page do, and returns the device and its token.
+func (r *rig) pair() (dev store.Device, token string) {
+	r.t.Helper()
+	w := r.do("POST", "/agent/enroll", "", enrollIn{Name: "Living room", Model: "Chromecast", ABIs: []string{"arm64-v8a", "armeabi-v7a"}, SDK: 34})
+	if w.Code != http.StatusCreated {
+		r.t.Fatalf("enroll: %d %s", w.Code, w.Body)
+	}
+	var e struct {
+		ID     string `json:"id"`
+		Secret string `json:"secret"`
+		Code   string `json:"code"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &e)
+
+	w = r.do("GET", "/agent/enroll/"+e.ID, "", nil, "X-Enroll-Secret", e.Secret)
+	if !strings.Contains(w.Body.String(), `"pending"`) {
+		r.t.Fatalf("before approval: %s", w.Body)
+	}
+	dev, err := r.st.ApproveEnrollment(e.ID, e.Code, "", "", r.now)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	w = r.do("GET", "/agent/enroll/"+e.ID, "", nil, "X-Enroll-Secret", e.Secret)
+	var got struct {
+		State    string            `json:"state"`
+		Token    string            `json:"token"`
+		Telegram map[string]string `json:"telegram"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if got.State != "approved" || got.Token == "" || got.Telegram["token"] != "tg-token" {
+		r.t.Fatalf("after approval: %s", w.Body)
+	}
+	if again := r.do("GET", "/agent/enroll/"+e.ID, "", nil, "X-Enroll-Secret", e.Secret); again.Code != http.StatusNotFound {
+		r.t.Fatalf("the token must be handed over once, second ask gave %d", again.Code)
+	}
+	return dev, got.Token
+}
+
+func TestEnrollmentNeedsTheRightCodeAndSecret(t *testing.T) {
+	r := newRig(t)
+	w := r.do("POST", "/agent/enroll", "", enrollIn{Name: "TV"})
+	var e struct {
+		ID     string `json:"id"`
+		Secret string `json:"secret"`
+		Code   string `json:"code"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &e)
+	if _, err := r.st.ApproveEnrollment(e.ID, "000000x", "", "", r.now); err == nil && e.Code != "000000" {
+		t.Fatal("a wrong code approved the TV")
+	}
+	if w := r.do("GET", "/agent/enroll/"+e.ID, "", nil, "X-Enroll-Secret", "nope"); w.Code != http.StatusNotFound {
+		t.Fatalf("a wrong secret got %d", w.Code)
+	}
+	r.now = r.now.Add(enrollTTLForTest)
+	if _, err := r.st.ApproveEnrollment(e.ID, e.Code, "", "", r.now); err == nil {
+		t.Fatal("an expired pairing was approved")
+	}
+}
+
+const enrollTTLForTest = 16 * time.Minute
+
+func TestPairingCreatesTheDeviceFromTheRequestAddress(t *testing.T) {
+	r := newRig(t)
+	dev, _ := r.pair()
+	if dev.Host != "192.168.1.50" || dev.Name != "Living room" {
+		t.Fatalf("device = %+v", dev)
+	}
+	info, _ := r.st.DeviceInfo(dev.ID)
+	if len(info.ABIs) != 2 || info.SDK != 34 {
+		t.Fatalf("what the TV said about itself was not kept: %+v", info)
+	}
+}
+
+func TestEveryRouteButEnrollingNeedsTheToken(t *testing.T) {
+	r := newRig(t)
+	_, tok := r.pair()
+	for _, p := range []string{"/agent/manifest", "/agent/apk/abc"} {
+		if w := r.do("GET", p, "", nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s without a token: %d", p, w.Code)
+		}
+		if w := r.do("GET", p, "wrong", nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s with a wrong token: %d", p, w.Code)
+		}
+	}
+	if w := r.do("GET", "/agent/manifest", tok, nil); w.Code != http.StatusOK {
+		t.Fatalf("manifest with the token: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestManifestListsWhatTheDeviceShouldHaveAndServesOnlyThose(t *testing.T) {
+	r := newRig(t)
+	dev, tok := r.pair()
+	file := filepath.Join(t.TempDir(), "prime.apk")
+	if err := os.WriteFile(file, []byte("patched apk bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sha, size, err := FileSHA(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetDesired(dev.ID, "com.amazon.amazonvideo.livingroom", store.Desired{Name: "Prime Video", APKVersion: "3.0.1",
+		PatchesVersion: "v1", ContentID: "1:abc", File: file, SHA256: sha, Size: size, AllowUninstall: true}); err != nil {
+		t.Fatal(err)
+	}
+	w := r.do("GET", "/agent/manifest", tok, nil)
+	var m manifestOut
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Packages) != 1 || m.Packages[0].ContentID != "1:abc" || m.Packages[0].URL != "/agent/apk/"+sha || m.Telegram["chat"] != "42" {
+		t.Fatalf("manifest = %s", w.Body)
+	}
+	if m.Settings["interval_minutes"] != float64(60) {
+		t.Fatalf("settings = %v", m.Settings)
+	}
+
+	w = r.do("GET", m.Packages[0].URL, tok, nil)
+	if w.Code != http.StatusOK || w.Body.String() != "patched apk bytes" {
+		t.Fatalf("download: %d %q", w.Code, w.Body)
+	}
+	if w := r.do("GET", "/agent/apk/"+strings.Repeat("0", 64), tok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("a file nobody listed was served: %d", w.Code)
+	}
+}
+
+func TestReportTurnsAWantedBuildIntoAnInstallRecord(t *testing.T) {
+	r := newRig(t)
+	dev, tok := r.pair()
+	pkg := "com.amazon.amazonvideo.livingroom"
+	_ = r.st.SetDesired(dev.ID, pkg, store.Desired{APKVersion: "3.0.1", PatchesVersion: "v1", PatchSource: "s1", ContentID: "1:abc",
+		File: "/x", SHA256: "aa", InstalledPackage: pkg})
+
+	body := map[string]any{"agent_version": 3, "result": "ok", "abis": []string{"armeabi-v7a"}, "sdk": 34,
+		"packages": []map[string]string{{"package": pkg, "version_name": "3.0.1", "content_id": "1:other"}}}
+	if w := r.do("POST", "/agent/report", tok, body); w.Code != http.StatusOK {
+		t.Fatalf("report: %d %s", w.Code, w.Body)
+	}
+	if _, ok := r.st.Install(dev.ID, pkg); ok {
+		t.Fatal("a different build on the TV was recorded as the wanted one")
+	}
+	body["packages"] = []map[string]string{{"package": pkg, "version_name": "3.0.1", "content_id": "1:abc"}}
+	r.do("POST", "/agent/report", tok, body)
+	in, ok := r.st.Install(dev.ID, pkg)
+	if !ok || in.APKVersion != "3.0.1" || in.PatchesVersion != "v1" || in.PatchSource != "s1" || in.ContentID != "1:abc" {
+		t.Fatalf("install = %+v %v", in, ok)
+	}
+	a, _ := r.st.Agent(dev.ID)
+	if a.Version != 3 || a.Report == nil || a.Report.Result != "ok" {
+		t.Fatalf("agent = %+v", a)
+	}
+}
+
+func TestLogUploadAndSendLogFlag(t *testing.T) {
+	r := newRig(t)
+	dev, tok := r.pair()
+	_ = r.st.UpdateAgent(dev.ID, func(a *store.Agent) { a.SendLog = true })
+	var m manifestOut
+	_ = json.Unmarshal(r.do("GET", "/agent/manifest", tok, nil).Body.Bytes(), &m)
+	if !m.SendLog {
+		t.Fatal("the request for a log did not reach the TV")
+	}
+	req := httptest.NewRequestWithContext(context.Background(), "POST", "/agent/log", strings.NewReader("line 1\nline 2\n"))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	r.h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload: %d", w.Code)
+	}
+	if text, ok := r.st.AgentLog(dev.ID); !ok || text != "line 1\nline 2\n" {
+		t.Fatalf("log = %q %v", text, ok)
+	}
+	if a, _ := r.st.Agent(dev.ID); a.SendLog {
+		t.Fatal("the request stayed after the log arrived")
+	}
+}
+
+func TestSilenceAlertsOnceAndSaysWhenBack(t *testing.T) {
+	r := newRig(t)
+	var said []string
+	r.srv.AlertAfter = 26 * time.Hour
+	r.srv.Notify = func(_ context.Context, s string) { said = append(said, s) }
+	_, tok := r.pair()
+	r.now = r.now.Add(27 * time.Hour)
+	r.srv.CheckSilence(context.Background())
+	r.srv.CheckSilence(context.Background())
+	if len(said) != 1 || !strings.Contains(said[0], "has not checked in") {
+		t.Fatalf("messages = %q", said)
+	}
+	r.do("GET", "/agent/manifest", tok, nil)
+	if len(said) != 2 || !strings.Contains(said[1], "checking in again") {
+		t.Fatalf("messages = %q", said)
+	}
+}

@@ -27,6 +27,7 @@ import (
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 	"github.com/sloccy/morphe-tv-patcher/internal/adb"
+	"github.com/sloccy/morphe-tv-patcher/internal/agentapi"
 	"github.com/sloccy/morphe-tv-patcher/internal/apk"
 	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/config"
@@ -184,9 +185,11 @@ func cmdRun() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	agent := &agentapi.Server{Store: a.st, Version: version, AgentAPK: a.cfg.AgentAPK, Interval: a.cfg.AgentInterval,
+		AlertAfter: a.cfg.AgentAlertAfter, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat, Notify: a.tg.Send}
 	srv := &http.Server{
 		Addr: fmt.Sprintf("%s:%d", a.cfg.WebBind, a.cfg.WebPort),
-		Handler: (&web.Server{Store: a.st, Backend: a.runner, Notifier: a.tg, Log: a.ring, Version: version,
+		Handler: (&web.Server{Store: a.st, Backend: a.runner, Notifier: a.tg, Log: a.ring, Version: version, Agent: agent.Handler(),
 			AllowedHostSuffixes: a.cfg.AllowedHostSuffixes, AllowedOwners: a.cfg.PatchSourcesAllowedOwners}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
@@ -197,6 +200,21 @@ func cmdRun() error {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("web server stopped", "err", err)
 			stop()
+		}
+	}()
+	if err := agentapi.Advertise(ctx, a.cfg.WebPort); err != nil {
+		slog.Warn("TVs cannot find this server on their own; the app will ask for its address", "err", err)
+	}
+	go func() { // the TVs' silence alert: a TV that is on and well checks in every AgentInterval
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				agent.CheckSilence(ctx)
+			}
 		}
 	}()
 	go a.runner.RefreshLists(ctx) // so the page can list apps before the first run finishes

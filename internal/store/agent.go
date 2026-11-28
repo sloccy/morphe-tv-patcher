@@ -1,0 +1,451 @@
+package store
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"math/big"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Agent is the app on a TV that pulls its updates from this server. It is the only link between a
+// TV and the server: the server never connects to the TV.
+type Agent struct {
+	DeviceID   string `json:"device_id"`
+	TokenHash  string `json:"token_hash"` // sha256 of the bearer token; the token itself is never kept
+	EnrolledAt string `json:"enrolled_at"`
+	LastSeen   string `json:"last_seen,omitempty"` // the last time it asked for the manifest or reported
+	// Version is the agent app's version code as the TV last reported it.
+	Version int `json:"version,omitempty"`
+	// RunSeq goes up every time Run now is pressed for the TV; the agent installs without waiting for
+	// the TV to be idle when it sees a number it has not seen before.
+	RunSeq int `json:"run_seq,omitempty"`
+	// SendLog asks the agent to send its debug log to Telegram (and upload it) at its next check.
+	SendLog bool `json:"send_log,omitempty"`
+	// SilentAlerted is set once the "has not checked in" message went out, and cleared by the next
+	// check-in (which says it is back), so one outage is one message.
+	SilentAlerted bool         `json:"silent_alerted,omitempty"`
+	Report        *AgentReport `json:"report,omitempty"`
+}
+
+// AgentReport is what the agent said about itself the last time it checked in.
+type AgentReport struct {
+	At       string         `json:"at"`
+	Result   string         `json:"result"`            // "ok" or a one-line failure
+	Pending  []AgentPending `json:"pending,omitempty"` // things that need someone at the TV
+	Items    []AgentItem    `json:"items,omitempty"`   // the state of each wanted package
+	Settings map[string]any `json:"settings,omitempty"`
+	Model    string         `json:"model,omitempty"`
+	Android  string         `json:"android,omitempty"`
+	LogAt    string         `json:"log_at,omitempty"` // when the stored log was uploaded
+}
+
+// AgentPending is an install the TV cannot do by itself.
+type AgentPending struct {
+	Package string `json:"package"`
+	Reason  string `json:"reason"`
+}
+
+// AgentItem is the agent's own verdict on one wanted package.
+type AgentItem struct {
+	Package string `json:"package"`
+	State   string `json:"state"` // current | installed | deferred | pending | failed
+	Message string `json:"message,omitempty"`
+}
+
+// Desired is the build a device should have of one app: what the agent is told to install.
+type Desired struct {
+	Package          string `json:"package"`
+	Name             string `json:"name,omitempty"`
+	InstalledPackage string `json:"installed_package"` // what the APK is called on the TV (a clone has another name)
+	APKVersion       string `json:"apk_version"`
+	PatchesVersion   string `json:"patches_version"`
+	PatchSource      string `json:"patch_source,omitempty"`
+	Source           string `json:"source,omitempty"` // where the unpatched file came from
+	ContentID        string `json:"content_id"`
+	File             string `json:"file"` // path of the patched APK on this server
+	SHA256           string `json:"sha256"`
+	Size             int64  `json:"size"`
+	AllowUninstall   bool   `json:"allow_uninstall"`
+	// ForceSeq goes up when a forced run wants the app installed again even though the TV already
+	// has this exact content.
+	ForceSeq int    `json:"force_seq,omitempty"`
+	At       string `json:"at"`
+}
+
+// Enrollment is a TV that asked to be paired and waits for someone to approve it on the page.
+type Enrollment struct {
+	ID        string    `json:"id"`
+	Code      string    `json:"code"`
+	Name      string    `json:"name"`
+	Model     string    `json:"model,omitempty"`
+	Host      string    `json:"host"` // the address the request came from
+	ABIs      []string  `json:"abis"`
+	SDK       int       `json:"sdk"`
+	CreatedAt time.Time `json:"created_at"`
+
+	secret   string // proves the poller is the app that enrolled
+	token    string // set once approved, handed over once
+	deviceID string
+}
+
+type agentFile struct {
+	Agents  map[string]*Agent   `json:"agents"`
+	Desired map[string]*Desired `json:"desired"` // "<device id>/<package>"
+}
+
+// enrollTTL is how long an unapproved enrollment is kept.
+const enrollTTL = 15 * time.Minute
+
+// maxEnrollments bounds what an unauthenticated caller can make the server remember.
+const maxEnrollments = 20
+
+func (s *Store) writeAgents() error { return s.write("agents.json", s.agents) }
+
+// Agent returns the agent for a device.
+func (s *Store) Agent(deviceID string) (Agent, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.agents.Agents[deviceID]
+	if !ok {
+		return Agent{}, false
+	}
+	return cloneAgent(a), true
+}
+
+func cloneAgent(a *Agent) Agent {
+	out := *a
+	if a.Report != nil {
+		r := *a.Report
+		r.Pending = slices.Clone(a.Report.Pending)
+		r.Items = slices.Clone(a.Report.Items)
+		r.Settings = maps.Clone(a.Report.Settings)
+		out.Report = &r
+	}
+	return out
+}
+
+// HasAgent says whether a device is served by an agent.
+func (s *Store) HasAgent(deviceID string) bool {
+	_, ok := s.Agent(deviceID)
+	return ok
+}
+
+// AgentByToken finds the agent a bearer token belongs to.
+func (s *Store) AgentByToken(token string) (Agent, bool) {
+	if token == "" {
+		return Agent{}, false
+	}
+	h := hashToken(token)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.agents.Agents {
+		if subtle.ConstantTimeCompare([]byte(a.TokenHash), []byte(h)) == 1 {
+			return cloneAgent(a), true
+		}
+	}
+	return Agent{}, false
+}
+
+// UpdateAgent changes an agent's record under the lock and saves it.
+func (s *Store) UpdateAgent(deviceID string, fn func(*Agent)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.agents.Agents[deviceID]
+	if !ok {
+		return errors.New("no agent for this device")
+	}
+	fn(a)
+	return s.writeAgents()
+}
+
+// RevokeAgent forgets a TV's agent: its token stops working at once. What it has installed stays.
+func (s *Store) RevokeAgent(deviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.agents.Agents[deviceID]; !ok {
+		return errors.New("no agent for this device")
+	}
+	delete(s.agents.Agents, deviceID)
+	for k := range s.agents.Desired {
+		if strings.HasPrefix(k, deviceID+"/") {
+			delete(s.agents.Desired, k)
+		}
+	}
+	_ = os.Remove(s.agentLogPath(deviceID))
+	return s.writeAgents()
+}
+
+// BumpRunSeq tells a device's agent that Run now was pressed, and returns the new number.
+func (s *Store) BumpRunSeq(deviceID string) int {
+	n := 0
+	_ = s.UpdateAgent(deviceID, func(a *Agent) { a.RunSeq++; n = a.RunSeq })
+	return n
+}
+
+// ---- wanted state ----
+
+// Desired returns what a device should have, by package.
+func (s *Store) Desired(deviceID string) map[string]Desired {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]Desired{}
+	for k, d := range s.agents.Desired {
+		if pkg, ok := strings.CutPrefix(k, deviceID+"/"); ok {
+			out[pkg] = *d
+		}
+	}
+	return out
+}
+
+// DesiredFor is Desired for one package.
+func (s *Store) DesiredFor(deviceID, pkg string) (Desired, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.agents.Desired[deviceID+"/"+pkg]
+	if !ok {
+		return Desired{}, false
+	}
+	return *d, true
+}
+
+// SetDesired records the build a device should have of an app.
+func (s *Store) SetDesired(deviceID, pkg string, d Desired) error {
+	if !ValidPackage(pkg) || (d.InstalledPackage != "" && !ValidPackage(d.InstalledPackage)) {
+		return fmt.Errorf("%q is not a valid package name", pkg)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.agents.Agents[deviceID]; !ok {
+		return errors.New("no agent for this device")
+	}
+	d.Package = pkg
+	s.agents.Desired[deviceID+"/"+pkg] = &d
+	return s.writeAgents()
+}
+
+// ClearDesired drops the wanted build of an app a device no longer gets.
+func (s *Store) ClearDesired(deviceID, pkg string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.agents.Desired[deviceID+"/"+pkg]; !ok {
+		return nil
+	}
+	delete(s.agents.Desired, deviceID+"/"+pkg)
+	return s.writeAgents()
+}
+
+// DesiredFiles is the set of patched files some device still has to take, so cleaning up the
+// output folder never removes a file a TV has not downloaded yet.
+func (s *Store) DesiredFiles() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for _, d := range s.agents.Desired {
+		out[d.File] = true
+	}
+	return out
+}
+
+// ---- enrollment ----
+
+var nonDigit = regexp.MustCompile(`\D`)
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func hashToken(t string) string {
+	h := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(h[:])
+}
+
+func sixDigits() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "000000"
+	}
+	return fmt.Sprintf("%06d", n.Int64())
+}
+
+func (s *Store) expireEnrollmentsLocked(now time.Time) {
+	for id, e := range s.enrollments {
+		if now.Sub(e.CreatedAt) > enrollTTL {
+			delete(s.enrollments, id)
+		}
+	}
+}
+
+// NewEnrollment starts a pairing: the TV shows the code, the person types it on the page. The
+// returned secret is what the app polls with; it is shown to nobody else.
+func (s *Store) NewEnrollment(name, model, host string, abis []string, sdk int, now time.Time) (Enrollment, string, error) {
+	name = strings.TrimSpace(name)
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireEnrollmentsLocked(now)
+	if len(s.enrollments) >= maxEnrollments {
+		return Enrollment{}, "", errors.New("too many pairings waiting; try again in a few minutes")
+	}
+	e := &Enrollment{ID: randomHex(8), Code: sixDigits(), Name: name, Model: truncate(model, 80), Host: host,
+		ABIs: slices.Clone(abis), SDK: sdk, CreatedAt: now, secret: randomHex(16)}
+	s.enrollments[e.ID] = e
+	return *e, e.secret, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// Enrollments lists the pairings waiting for approval, oldest first.
+func (s *Store) Enrollments(now time.Time) []Enrollment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireEnrollmentsLocked(now)
+	var out []Enrollment
+	for _, e := range s.enrollments {
+		if e.token == "" {
+			out = append(out, *e)
+		}
+	}
+	slices.SortFunc(out, func(a, b Enrollment) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
+}
+
+// ErrBadCode is returned for a wrong pairing code.
+var ErrBadCode = errors.New("that is not the code the TV shows")
+
+// ApproveEnrollment links a waiting TV to a device (an existing one by id, or a new one named name
+// and found at the address it enrolled from) and makes its token. The token is kept for the app to
+// collect once.
+func (s *Store) ApproveEnrollment(id, code, deviceID, newName string, now time.Time) (Device, error) {
+	code = nonDigit.ReplaceAllString(code, "")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireEnrollmentsLocked(now)
+	e, ok := s.enrollments[id]
+	if !ok {
+		return Device{}, errors.New("this pairing has expired: start it again on the TV")
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(e.Code)) != 1 {
+		return Device{}, ErrBadCode
+	}
+	var dev Device
+	if deviceID != "" {
+		i := s.deviceIndex(deviceID)
+		if i < 0 {
+			return Device{}, errors.New("no such device")
+		}
+		dev = s.settings.Devices[i]
+	} else {
+		name := strings.TrimSpace(newName)
+		if name == "" {
+			name = e.Name
+		}
+		d, err := s.addDeviceLocked(name, e.Host)
+		if err != nil {
+			return Device{}, err
+		}
+		dev = d
+	}
+	token := randomHex(32)
+	prev := s.agents.Agents[dev.ID]
+	a := &Agent{DeviceID: dev.ID, TokenHash: hashToken(token), EnrolledAt: now.Format(time.RFC3339)}
+	if prev != nil { // pairing again keeps the run counter, so the agent's last seen number stays valid
+		a.RunSeq = prev.RunSeq
+	}
+	s.agents.Agents[dev.ID] = a
+	if len(e.ABIs) > 0 {
+		info := s.state.Devices[dev.ID]
+		if info == nil {
+			info = &DeviceInfo{}
+			s.state.Devices[dev.ID] = info
+		}
+		info.ABIs, info.SDK, info.SeenAt = slices.Clone(e.ABIs), e.SDK, now.Format(time.RFC3339)
+		if err := s.write("state.json", s.state); err != nil {
+			return Device{}, err
+		}
+	}
+	e.token, e.deviceID = token, dev.ID
+	return dev, s.writeAgents()
+}
+
+// CollectEnrollment hands the token to the app that enrolled, once, when the person has approved.
+// approved is false while the pairing is still waiting; ok is false when it is unknown or expired
+// or the secret is wrong.
+func (s *Store) CollectEnrollment(id, secret string, now time.Time) (token, deviceID string, approved, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireEnrollmentsLocked(now)
+	e, found := s.enrollments[id]
+	if !found || subtle.ConstantTimeCompare([]byte(secret), []byte(e.secret)) != 1 {
+		return "", "", false, false
+	}
+	if e.token == "" {
+		return "", "", false, true
+	}
+	token, deviceID = e.token, e.deviceID
+	delete(s.enrollments, id)
+	return token, deviceID, true, true
+}
+
+// ---- logs ----
+
+func (s *Store) agentLogPath(deviceID string) string {
+	return filepath.Join(s.dir, "agent-"+safeFile(deviceID)+".log")
+}
+
+var nonFile = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+func safeFile(s string) string { return nonFile.ReplaceAllString(s, "_") }
+
+// maxAgentLog caps an uploaded log.
+const maxAgentLog = 512 << 10
+
+// SaveAgentLog keeps the last log a TV uploaded, for the page.
+func (s *Store) SaveAgentLog(deviceID, text string, now time.Time) error {
+	if len(text) > maxAgentLog {
+		text = text[len(text)-maxAgentLog:]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.agents.Agents[deviceID]
+	if !ok {
+		return errors.New("no agent for this device")
+	}
+	if err := os.WriteFile(s.agentLogPath(deviceID), []byte(text), 0o600); err != nil {
+		return err
+	}
+	if a.Report == nil {
+		a.Report = &AgentReport{}
+	}
+	a.Report.LogAt = now.Format(time.RFC3339)
+	return s.writeAgents()
+}
+
+// AgentLog returns the last uploaded log.
+func (s *Store) AgentLog(deviceID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, err := os.ReadFile(s.agentLogPath(deviceID))
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}

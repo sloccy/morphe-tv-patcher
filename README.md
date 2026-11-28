@@ -8,7 +8,8 @@ on your Google TVs. A small web page lets you add devices and tick apps; a sched
 2. get that exact Android TV bundle (your drop folder, the cache, APKMirror, APKMirror through
    FlareSolverr) and verify it;
 3. patch it once with the Morphe CLI for the TV's CPU;
-4. install it over wireless ADB on every device that needs it, and tell you on Telegram. A new patches
+4. hand it to every device that needs it (the **TV app** downloads and installs it itself; a TV set up the
+   older way gets it over wireless ADB), and tell you on Telegram. A new patches
    release that does not change a given app is noticed and that app is not re-installed at all. A scheduled
    run leaves a TV alone while something is playing on it and tries again at the next run; **Run now**
    always installs. After a successful update the older versions' downloads and patched files are deleted.
@@ -45,7 +46,67 @@ reach it can add devices and trigger installs. Do not expose it publicly. Reques
 pages are refused (JSON-only, matching `Origin`, and a `Host` allow-list: set
 `ALLOWED_HOST_SUFFIXES=.example.com` if you reach it by a name).
 
-## On the TV
+## The TV app (recommended: no ADB)
+
+Installing over wireless ADB is fragile: the port moves, Wireless debugging switches itself off, and a
+TV in standby often does not answer. The TV app turns that round. The server still finds releases,
+downloads and patches (it has the RAM and the network for it); a small app on each TV **asks the
+server** which apps it should have, downloads what differs, installs it with Android's own installer
+and reports back. Nothing ever connects to the TV, so there is no port to find, nothing to keep
+switched on and no pairing key that expires.
+
+**Set up a TV (once).**
+
+1. On the TV open the **Downloader** app (or any browser) and go to `http://<server>:8093/agent.apk`.
+   Install it; Android asks to allow installs from that app.
+2. Open **TV Patcher** on the TV. The wizard has three steps: allow it to install apps (and to run in the
+   background), pick the server (it is found on the network by itself, or type its address; **Test
+   connection** says what is wrong if it cannot be reached) and name the TV.
+3. The TV shows a six-digit code. On this page, under **Waiting TVs**, type it, choose the device
+   (or a new one) and press **Approve**. Then tick its apps and press **Run now**.
+
+An existing TV that was set up over ADB keeps its apps: in step 3 pick its existing device, and the
+first update of each app asks for one confirmation on the TV (Android only updates silently what the
+app installed itself). Open TV Patcher and press **Confirm**.
+
+**What happens after that.** Every hour (set `AGENT_INTERVAL`, or change it on the TV) the app asks the
+server for its list. For each app it works out what is installed with the same identity the server
+uses (`tv-patcher digest`: every file's name, checksum and size plus the signing key) and installs only
+what is different, so an app you removed by hand comes back within the hour and a release that
+changes nothing for an app is not installed at all. It waits while something is playing (the page's
+**Run now**, or **Check now** on the TV, installs regardless). **Run now** on the page tells the server
+to build and queue the apps; the TV picks them up at its next check, or at once with **Check now** on
+the TV. The page shows when each TV last checked in and what it said.
+
+**What still needs somebody at the TV.** Android always asks before it uninstalls, so an app that has to
+be removed first (the older build is installed, or it was signed with another key: the usual case for
+an app installed by Morphe Manager) waits as **Confirm** on the TV, and a Telegram message says so.
+That is the only case that needs a remote; it is also why `allow_uninstall: false` still works.
+
+**Telegram comes from the TV.** The server gives each TV the bot token and chat id when you approve it,
+so messages arrive even when the server is down. A check that fails (server unreachable three checks in
+a row, a download that does not match its checksum, an install Android refuses, a crash) sends its
+**complete debug log** as a file with a one-line summary: the TV's model, Android version, network,
+free space, battery and standby state, every request with its status, the identity of what is installed
+versus wanted, and Android's own answer to each install. The same failure is sent again at most once a
+day, and a message says when it clears. If Telegram cannot be reached the log is kept and sent at the
+next check. **Ask for log** on a TV's card (or **Send the debug log** under Logs on the TV) sends one on
+demand; **View log** shows the last one on this page. The bot token is stored on the TV in the app's
+private storage; use a bot made for this if that matters to you.
+
+**On the TV.** Status (what is installed, what was wanted, the last check), **Check now**, **Confirm**,
+Settings (check interval, install while playing, Telegram on/off/test/own bot, permissions, server,
+unpair) and Logs. The page and the TV both show the setting in force; one set on the TV wins.
+
+**Trust.** The app downloads over plain HTTP on your LAN, so a fixed address on a trusted network is
+the assumption (the same one as the page). Each TV has its own token; the page can unpair it. A
+download is only accepted if its SHA-256 matches the list, its package is the expected one, and
+Android itself refuses an update signed with a different key than the installed app. To go through
+TLS, put the server behind a reverse proxy and use its `https://` address in the app.
+
+## On the TV (the older way, over ADB)
+
+This section and the ones about ADB below apply to a TV added by IP address and paired with a code. A TV that runs the app above needs none of it.
 
 Settings → System → About → click **Build** 7 times, then Developer options → **Wireless debugging**
 on. Give the TV a fixed IP. Google TV picks a random port that changes; the patcher finds it (last
@@ -309,6 +370,9 @@ wrong signature or a phone build alerts at once; a message follows when it recov
 | `CONNECT_ATTEMPTS` | `3` | how many times a run goes through the whole connect sequence before calling a TV unreachable (1-10) |
 | `CONNECT_RETRY_WAIT` | `30s` | pause after the first failed round; doubles after each further one |
 | `VERIFY_EVERY` | `168h` | how often a scheduled run connects to a TV only to check what is installed; capped at 120h for a TV that has not confirmed `adb_allowed_connection_time=0` |
+| `AGENT_INTERVAL` | `1h` | how often the TV app asks the server for work (min 15m; the TV can override it) |
+| `AGENT_ALERT_AFTER` | `26h` | a TV running the app that has not checked in for this long gets a message (`0` = never) |
+| `TVAGENT_APK` | `/opt/tvagent/tvagent.apk` | the TV app the image carries, served at `/agent.apk` |
 | `ADB_SCAN_RANGE` | `30000-61000` | ports the last-resort scan tries when mDNS is silent |
 | `TV_FIXED_ADB_PORT` | `0` | pin ADB to this port (0 = off); unencrypted and LAN-visible, read the section above |
 | `WATCH_EVERY` | `5m` | how often to look at the TVs between runs, without connecting (0 = off) |

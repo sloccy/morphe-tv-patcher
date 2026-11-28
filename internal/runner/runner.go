@@ -487,6 +487,9 @@ type conn struct {
 	reported  bool     // the unreachable message has been given for this device
 	extra     []Result // lines from the connection-time steps (boot helper, TV settings)
 	tcpipDue  bool     // adbd must be restarted on the fixed port once the run is done with it
+	// agent is true for a TV that runs the TV Patcher app: the server never connects to it, it
+	// only records which build the TV should have and the app pulls it.
+	agent bool
 }
 
 // keyExpirySafety is how long tv-patcher lets a TV go untouched while Android is still counting
@@ -590,10 +593,24 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				apps = append(apps, e.AppChoice)
 			}
 			if len(apps) == 0 {
+				r.forgetUnwanted(d.ID, nil) // a TV with nothing selected is wanted nothing (no-op without an agent)
 				continue
 			}
 			info, known := r.Store.DeviceInfo(d.ID)
 			c := conn{dev: d, abis: info.ABIs, sdk: info.SDK}
+			if r.Store.HasAgent(d.ID) {
+				c.agent, c.apps = true, apps
+				if len(c.abis) == 0 {
+					out = append(out, Result{Device: d.Name, Message: d.Name + ": its app has not told the server which CPU it has yet; open TV Patcher on the TV and press Check now"})
+					continue
+				}
+				r.forgetUnwanted(d.ID, apps)
+				if o.Manual || o.Force {
+					r.Store.BumpRunSeq(d.ID) // so the app installs without waiting for the TV to be idle
+				}
+				conns = append(conns, c)
+				continue
+			}
 			// Plan from what is on record. Connect now only for a manual run, a forced one, a TV
 			// not yet seen for VerifyEvery (or never); otherwise only when an install needs it.
 			if o.Manual || o.Force || r.verifyDue(info, known) || r.ADB.LivePort(ctx, d.Host, r.Cfg.TVFixedADBPort) > 0 { // a held connection costs the TV nothing
@@ -833,6 +850,20 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 	var need []*conn
 	for _, c := range cs {
 		in, has := r.Store.Install(c.dev.ID, pkg)
+		if c.agent && !o.Force {
+			// The TV pulls: the build is wanted once the server has recorded it, and it is there once the
+			// app has reported it. Either way there is nothing to build.
+			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID {
+				state := "queued for the TV, which takes it at its next check"
+				if has && in.ContentID == w.ContentID && in.APKVersion == newest {
+					state = "up to date"
+				}
+				out = append(out, res(c, true, fmt.Sprintf("%s on %s: %s (%s, patches %s)", name, c.dev.Name, state, newest, rel.Tag)))
+				continue
+			}
+			need = append(need, c)
+			continue
+		}
 		if !o.Force && has && in.APKVersion == newest && in.PatchesVersion == rel.Tag && !o.NoDevice &&
 			in.PatchSource == src.ID {
 			ip := in.InstalledPackage
@@ -994,6 +1025,10 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		prev, cur := "", store.Install{}
 		if in, ok := r.Store.Install(c.dev.ID, pkg); ok {
 			prev, cur = in.APKVersion, in
+		}
+		if c.agent {
+			out = append(out, r.deliver(c, o, pkg, name, newest, rel.Tag, src.ID, fetched.Detail, id, ov, p, cur))
+			continue
 		}
 		// This release changes nothing for this app: the rebuild is the very APK the device
 		// already has. Record the new release and leave the TV alone, so no connection is made,
@@ -1218,10 +1253,11 @@ func (r *Runner) dropOld(pkg, version string) {
 		}
 	})
 	keep := pkg + "-" + safe(version) + "-"
+	wantedByATV := r.Store.DesiredFiles() // a TV that has not downloaded its build yet still needs it
 	for _, pat := range []string{pkg + "-*.apk", pkg + "-*.result.json"} {
 		old, _ := filepath.Glob(filepath.Join(r.Cfg.Output(), pat))
 		for _, f := range old {
-			if !strings.HasPrefix(filepath.Base(f), keep) {
+			if !strings.HasPrefix(filepath.Base(f), keep) && !wantedByATV[f] {
 				_ = os.Remove(f)
 			}
 		}
@@ -1232,8 +1268,8 @@ func (r *Runner) dropOld(pkg, version string) {
 // both in one budget an app built for several CPU lists lost one of its APKs to the result files
 // of another, and with it the chance to reuse that build.
 func (r *Runner) prune(pkg string) {
-	keepNewest(r.Cfg.Output(), []string{pkg + "-*.apk"}, 4)
-	keepNewest(r.Cfg.Output(), []string{pkg + "-*.result.json"}, 4)
+	keepNewest(r.Cfg.Output(), []string{pkg + "-*.apk"}, 4, r.Store.DesiredFiles())
+	keepNewest(r.Cfg.Output(), []string{pkg + "-*.result.json"}, 4, nil)
 	r.pruneCache()
 }
 
@@ -1271,7 +1307,7 @@ func (r *Runner) pruneCache() {
 	}
 }
 
-func keepNewest(dir string, patterns []string, keep int) {
+func keepNewest(dir string, patterns []string, keep int, protected map[string]bool) {
 	var files []string
 	for _, p := range patterns {
 		m, _ := filepath.Glob(filepath.Join(dir, p))
@@ -1279,6 +1315,9 @@ func keepNewest(dir string, patterns []string, keep int) {
 	}
 	sort.Slice(files, func(i, j int) bool { return mtime(files[i]).After(mtime(files[j])) })
 	for _, f := range files[min(keep, len(files)):] {
+		if protected[f] {
+			continue
+		}
 		_ = os.Remove(f)
 	}
 }

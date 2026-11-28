@@ -1,0 +1,646 @@
+package com.sloccy.tvagent;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * One check: ask the server what this TV should have, install what differs, report back, and say
+ * on Telegram what went wrong (with the whole log) or what was installed.
+ *
+ * Everything a person would need to diagnose a failure is written to {@link AgentLog}, and the
+ * log of a failed check is what goes to Telegram.
+ */
+final class Checker {
+    static final String SELF = "com.sloccy.tvagent";
+    private static final AtomicBoolean RUNNING = new AtomicBoolean();
+    private static volatile String step = "";
+
+    static boolean running() { return RUNNING.get(); }
+    static String step() { return step; }
+
+    private final Context ctx;
+    private final Prefs prefs;
+    private final AgentLog log;
+    private final Telegram tg;
+    private final PackageManager pm;
+    private final boolean runNow;
+    private final Installer.Launcher launcher;
+    private final List<Problem> problems = new ArrayList<>();
+    private final List<String> installed = new ArrayList<>();
+    private final JSONArray items = new JSONArray();
+    private final JSONArray pending = new JSONArray();
+
+    private static final class Problem {
+        final String key;      // one alert per key
+        final String summary;  // the one-line caption
+        final boolean withLog;
+
+        Problem(String key, String summary, boolean withLog) {
+            this.key = key;
+            this.summary = summary;
+            this.withLog = withLog;
+        }
+    }
+
+    private Checker(Context c, boolean runNow, Installer.Launcher launcher) {
+        ctx = c.getApplicationContext();
+        prefs = new Prefs(ctx);
+        log = new AgentLog(ctx);
+        hideSecrets();
+        tg = new Telegram(prefs, log);
+        pm = ctx.getPackageManager();
+        this.runNow = runNow;
+        this.launcher = launcher;
+    }
+
+    private void hideSecrets() {
+        log.hide(prefs.token());
+        log.hide(prefs.telegramToken());
+        log.hide(prefs.get("enroll_secret"));
+    }
+
+    /**
+     * Runs one check and returns whether it went through. At most one runs at a time; a second
+     * request while one is running returns at once.
+     *
+     * @param runNow ignore "something is playing": the person asked for it
+     * @param launcher where to show the system's confirmation screens; null in the background
+     */
+    static boolean run(Context c, String why, boolean runNow, Installer.Launcher launcher) {
+        if (!RUNNING.compareAndSet(false, true)) return false;
+        Checker k = new Checker(c, runNow, launcher);
+        try {
+            return k.check(why);
+        } finally {
+            step = "";
+            RUNNING.set(false);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+
+    private boolean check(String why) {
+        log.begin(why, DeviceFacts.header(ctx, prefs));
+        prefs.putLong("last_check_at", System.currentTimeMillis());
+        try {
+            if (!prefs.paired()) {
+                log.line("not paired with a server: nothing to do");
+                return false;
+            }
+            String crash = App.takeCrash(ctx);
+            if (crash != null) {
+                log.line("THE APP CRASHED BEFORE THIS CHECK:\n" + crash);
+                problems.add(new Problem("crash", "TV Patcher crashed earlier: " + Http.clip(crash.replace('\n', ' '), 300), true));
+            }
+            flushOutbox();
+            step("Asking the server");
+            JSONObject m;
+            try {
+                Http.Reply r = Http.getJson(log, prefs.server() + "/agent/manifest", prefs.token());
+                if (r.code == 401) {
+                    return failed("server", "The server no longer accepts this TV: pair it again from Settings.");
+                }
+                if (!r.ok()) return failed("server", "The server answered " + r.code + ": " + Http.clip(r.body, 200));
+                m = new JSONObject(r.body);
+            } catch (Exception e) {
+                log.error("cannot reach the server", e);
+                int n = prefs.getInt("server_fails", 0) + 1;
+                prefs.putInt("server_fails", n);
+                prefs.put("last_result", "Cannot reach the server: " + e.getMessage());
+                // one missed check is not worth a message: a TV that just woke up has no network for a moment
+                if (n >= 3) problems.add(new Problem("server", "Cannot reach the server " + prefs.server() + " (" + n + " checks in a row): " + e, true));
+                finish(false);
+                return false;
+            }
+            prefs.putInt("server_fails", 0);
+            takeSettings(m);
+            long runSeq = m.optLong("run_seq", 0);
+            boolean forced = runSeq > prefs.getLong("last_run_seq", 0);
+            if (forced) log.line("Run now was pressed on the server (" + runSeq + "): installing without waiting for the TV to be idle");
+            boolean skipPlaying = runNow || forced;
+
+            JSONArray pk = m.optJSONArray("packages");
+            for (int i = 0; pk != null && i < pk.length(); i++) {
+                JSONObject e = pk.getJSONObject(i);
+                try {
+                    process(e, skipPlaying);
+                } catch (Exception ex) {
+                    String pkg = e.optString("package");
+                    log.error("checking " + pkg, ex);
+                    item(pkg, e.optString("name", pkg), "failed", ex.toString());
+                    problems.add(new Problem("app:" + pkg, e.optString("name", pkg) + ": " + ex, true));
+                }
+            }
+            prefs.putLong("last_run_seq", runSeq);
+            prefs.put("items_json", items.toString());
+            prefs.put("pending_json", pending.toString());
+
+            boolean sentLog = false;
+            if (m.optBoolean("send_log")) sentLog = sendRequestedLog();
+            report(sentLog, problems.isEmpty() ? "ok" : problems.get(0).summary);
+            selfUpdate(m.optJSONObject("agent"));
+            finish(problems.isEmpty());
+            return problems.isEmpty();
+        } catch (Throwable t) {
+            log.error("the check crashed", t);
+            problems.add(new Problem("crash", "The check crashed: " + t, true));
+            finish(false);
+            return false;
+        }
+    }
+
+    private boolean failed(String key, String why) {
+        prefs.put("last_result", why);
+        problems.add(new Problem(key, why, true));
+        finish(false);
+        return false;
+    }
+
+    private void finish(boolean ok) {
+        if (ok) prefs.putLong("last_ok_at", System.currentTimeMillis());
+        prefs.put("last_result", ok ? "ok" : (problems.isEmpty() ? prefs.get("last_result") : problems.get(0).summary));
+        notifyOutcome();
+        log.line("=== check finished: " + (ok ? "ok" : "PROBLEMS: " + problems.size()));
+    }
+
+    private void step(String s) {
+        step = s;
+        log.line("-- " + s);
+    }
+
+    private void takeSettings(JSONObject m) {
+        JSONObject s = m.optJSONObject("settings");
+        if (s != null) {
+            prefs.putInt("interval_server", s.optInt("interval_minutes", 0));
+            prefs.putInt("playing_server", s.optBoolean("install_while_playing") ? 1 : 0);
+        }
+        JSONObject t = m.optJSONObject("telegram");
+        if (t != null) {
+            prefs.put("tg_token_server", t.optString("token"));
+            prefs.put("tg_chat_server", t.optString("chat"));
+            log.hide(prefs.telegramToken());
+        }
+        String name = m.optString("name");
+        if (!name.isEmpty()) prefs.put("name", name);
+        Scheduler.schedule(ctx, prefs);
+    }
+
+    // ---- one app ----
+
+    private static final class Installed {
+        String versionName = "";
+        long versionCode;
+        String contentId = "";
+        String signer = "";
+        String error = "";
+    }
+
+    private Installed readInstalled(String pkg) {
+        Installed in = new Installed();
+        try {
+            PackageInfo pi = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
+            in.versionName = pi.versionName == null ? "" : pi.versionName;
+            in.versionCode = pi.getLongVersionCode();
+            in.signer = signerOf(pi);
+            in.contentId = ContentId.of(new File(pi.applicationInfo.sourceDir), in.signer);
+            return in;
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        } catch (Exception e) {
+            in.error = e.toString();
+            log.error("cannot read the installed " + pkg, e);
+            return in;
+        }
+    }
+
+    private static String signerOf(PackageInfo pi) throws Exception {
+        SigningInfo si = pi.signingInfo;
+        if (si == null) return "";
+        Signature[] s = si.getApkContentsSigners();
+        return s == null || s.length == 0 ? "" : ContentId.sha256Hex(s[0].toByteArray());
+    }
+
+    private void process(JSONObject e, boolean skipPlaying) throws Exception {
+        String pkg = e.getString("package");
+        String ip = e.optString("installed_package", "");
+        if (ip.isEmpty()) ip = pkg;
+        String name = e.optString("name", pkg);
+        if (name.isEmpty()) name = pkg;
+        String want = e.getString("content_id");
+        String version = e.optString("version");
+        String sha = e.getString("sha256").toLowerCase(Locale.ROOT);
+        long size = e.optLong("size");
+        int forceSeq = e.optInt("force_seq", 0);
+        boolean allowUninstall = e.optBoolean("allow_uninstall", true);
+        String url = prefs.server() + e.getString("url");
+
+        step("Checking " + name);
+        prefs.put("ip_" + pkg, ip); // the report names what is installed, which a clone patch renames
+        Installed have = readInstalled(ip);
+        log.line(name + " (" + ip + "): wanted " + version + " " + want);
+        log.line("    installed: " + (have == null ? "not installed" : have.versionName + " (code " + have.versionCode + ") "
+                + (have.error.isEmpty() ? have.contentId : "identity unreadable: " + have.error)));
+        boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0);
+        if (have != null && have.error.isEmpty() && have.contentId.equals(want) && !forcedAgain) {
+            item(pkg, name, "current", "up to date (" + have.versionName + ")", have.versionName, version);
+            return;
+        }
+        if (have != null && !have.error.isEmpty() && have.versionName.equals(version) && !forcedAgain) {
+            item(pkg, name, "current", "same version; its identity could not be read, so it is left alone", have.versionName, version);
+            return;
+        }
+        if (forcedAgain) log.line("    the server asked for it to be installed again (force " + forceSeq + ")");
+
+        if (!skipPlaying && !prefs.installWhilePlaying() && DeviceFacts.playing(ctx)) {
+            log.line("    something is playing: waiting (Check now on the TV, or Run now on the page, installs anyway)");
+            item(pkg, name, "deferred", "waiting, something is playing", have == null ? "" : have.versionName, version);
+            return;
+        }
+        if (!DeviceFacts.canInstall(ctx)) {
+            String why = "TV Patcher is not allowed to install apps yet: open Settings in TV Patcher and grant “Install unknown apps”.";
+            item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
+            addPending(pkg, ip, name, "permission", why);
+            return;
+        }
+
+        File apk = fetch(url, sha, size, name);
+        // what Android would refuse is known before asking it
+        PackageInfo arc = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
+        if (arc == null || !ip.equals(arc.packageName)) {
+            //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+            throw new Exception("the downloaded file is not " + ip + " (it says " + (arc == null ? "nothing readable" : arc.packageName) + ")");
+        }
+        boolean blocked = false;
+        String blockedWhy = "";
+        if (have != null && !have.signer.isEmpty()) {
+            String newSigner = signerOf(arc);
+            if (!newSigner.isEmpty() && !newSigner.equals(have.signer)) {
+                blocked = true;
+                blockedWhy = "it is signed with a different key than the installed copy";
+            } else if (arc.getLongVersionCode() < have.versionCode) {
+                blocked = true;
+                blockedWhy = "the installed copy is newer (" + have.versionCode + ") than this build (" + arc.getLongVersionCode() + ")";
+            }
+        }
+
+        Installer.Result r = null;
+        if (!blocked) {
+            step("Installing " + name);
+            r = Installer.install(ctx, apk, ip, launcher, log);
+            log.line("    install result: " + r);
+            if (r.ok()) {
+                done(pkg, name, have, version, forceSeq, apk);
+                return;
+            }
+            if (r.needsUser) {
+                String why = name + " needs a confirmation on the TV (Android only installs it silently once TV Patcher has installed it itself). Open TV Patcher and press “Confirm”.";
+                item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
+                addPending(pkg, ip, name, "confirm", why);
+                return;
+            }
+            if (r.needsUninstall()) {
+                blocked = true;
+                blockedWhy = r.message;
+            }
+        }
+        if (blocked) {
+            log.line("    Android cannot replace the installed app: " + blockedWhy);
+            if (!allowUninstall) {
+                String why = name + ": " + blockedWhy + ", and uninstalling is switched off for it on the server (allow_uninstall). Uninstall " + ip + " on the TV by hand; you will have to log in again.";
+                item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
+                problems.add(new Problem("app:" + pkg, why, true));
+                return;
+            }
+            if (launcher == null) {
+                String why = name + " must be uninstalled first (" + blockedWhy + "); you will have to log in again. Open TV Patcher and press “Confirm”.";
+                item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
+                addPending(pkg, ip, name, "uninstall", why);
+                return;
+            }
+            step("Uninstalling " + name);
+            Installer.Result u = Installer.uninstall(ctx, ip, launcher, log);
+            log.line("    uninstall result: " + u);
+            if (!u.ok()) {
+                String why = name + ": the uninstall did not happen (" + u.message + ")";
+                item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
+                problems.add(new Problem("app:" + pkg, why, true));
+                return;
+            }
+            step("Installing " + name);
+            r = Installer.install(ctx, apk, ip, launcher, log);
+            log.line("    install result after the uninstall: " + r);
+            if (r.ok()) {
+                done(pkg, name, null, version, forceSeq, apk);
+                return;
+            }
+        }
+        String why = name + ": install failed. " + (r == null ? "" : r.toString());
+        item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
+        problems.add(new Problem("app:" + pkg, why, true));
+    }
+
+    private void done(String pkg, String name, Installed before, String version, int forceSeq, File apk) {
+        prefs.putInt("force_" + pkg, forceSeq);
+        //noinspection ResultOfMethodCallIgnored
+        apk.delete();
+        String from = before == null ? "new" : before.versionName;
+        item(pkg, name, "installed", "installed " + version + " (was " + from + ")", version, version);
+        installed.add(name + " " + (before == null || before.versionName.isEmpty() ? "" : before.versionName + " → ") + version);
+    }
+
+    private void addPending(String pkg, String ip, String name, String kind, String why) throws Exception {
+        pending.put(new JSONObject().put("package", pkg).put("installed_package", ip).put("name", name).put("kind", kind).put("reason", why));
+        problems.add(new Problem("pending:" + pkg, why, false));
+    }
+
+    private void item(String pkg, String name, String state, String message) {
+        item(pkg, name, state, message, "", "");
+    }
+
+    private void item(String pkg, String name, String state, String message, String have, String want) {
+        try {
+            items.put(new JSONObject().put("package", pkg).put("name", name).put("state", state).put("message", message)
+                    .put("installed", have).put("wanted", want));
+        } catch (Exception ignored) { /* a string key cannot fail */ }
+    }
+
+    // ---- download ----
+
+    private File fetch(String url, String sha, long size, String name) throws Exception {
+        File dir = ctx.getCacheDir();
+        File f = new File(dir, sha + ".apk");
+        if (f.exists() && sha.equals(sha256(f))) {
+            log.line("    already downloaded: " + f.getName());
+            return f;
+        }
+        File[] old = dir.listFiles((d, n) -> n.endsWith(".apk") && !n.equals(f.getName()));
+        if (old != null) for (File o : old) //noinspection ResultOfMethodCallIgnored
+            o.delete();
+        long free = new android.os.StatFs(dir.getPath()).getAvailableBytes();
+        if (size > 0 && free < size * 2) {
+            throw new Exception("not enough free space for " + name + ": " + (free / (1024 * 1024)) + " MB free, " + (size * 2 / (1024 * 1024)) + " MB needed");
+        }
+        step("Downloading " + name);
+        Http.download(log, url, prefs.token(), f);
+        String got = sha256(f);
+        if (!got.equals(sha)) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            throw new Exception("the download is corrupt or was changed on the way: sha256 is " + got + ", expected " + sha);
+        }
+        log.line("    checksum ok " + sha);
+        return f;
+    }
+
+    private static String sha256(File f) throws Exception {
+        MessageDigest d = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) d.update(buf, 0, n);
+        }
+        return ContentId.hex(d.digest());
+    }
+
+    // ---- report ----
+
+    private void report(boolean sentLog, String result) {
+        try {
+            step("Reporting to the server");
+            JSONArray pk = new JSONArray();
+            JSONArray its = items;
+            for (int i = 0; i < its.length(); i++) {
+                JSONObject it = its.getJSONObject(i);
+                String ip = it.getString("package");
+                // the installed package may carry another name (a clone), so look at what the server called it
+                String name = prefs.get("ip_" + ip);
+                Installed in = readInstalled(name.isEmpty() ? ip : name);
+                if (in != null && in.error.isEmpty()) {
+                    pk.put(new JSONObject().put("package", name.isEmpty() ? ip : name).put("version_name", in.versionName).put("content_id", in.contentId));
+                }
+            }
+            JSONObject settings = new JSONObject().put("interval_minutes", prefs.intervalMinutes())
+                    .put("install_while_playing", prefs.installWhilePlaying()).put("telegram", prefs.telegramConfigured())
+                    .put("notify_success", prefs.notifySuccess());
+            JSONObject body = new JSONObject().put("agent_version", DeviceFacts.ownVersionCode(ctx))
+                    .put("name", DeviceFacts.name(ctx)).put("model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
+                    .put("android", android.os.Build.VERSION.RELEASE).put("sdk", android.os.Build.VERSION.SDK_INT)
+                    .put("abis", new JSONArray(android.os.Build.SUPPORTED_ABIS)).put("result", result).put("settings", settings)
+                    .put("packages", pk).put("items", slimItems()).put("pending", slimPending()).put("sent_log", sentLog);
+            Http.Reply r = Http.postJson(log, prefs.server() + "/agent/report", prefs.token(), body.toString());
+            if (!r.ok()) log.line("the server did not take the report: " + r.code);
+        } catch (Exception e) {
+            log.error("could not report to the server", e);
+        }
+    }
+
+    private JSONArray slimItems() throws Exception {
+        JSONArray o = new JSONArray();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.getJSONObject(i);
+            o.put(new JSONObject().put("package", it.getString("package")).put("state", it.getString("state"))
+                    .put("message", Http.clip(it.optString("message"), 400)));
+        }
+        return o;
+    }
+
+    private JSONArray slimPending() throws Exception {
+        JSONArray o = new JSONArray();
+        for (int i = 0; i < pending.length(); i++) {
+            JSONObject p = pending.getJSONObject(i);
+            o.put(new JSONObject().put("package", p.getString("package")).put("reason", Http.clip(p.optString("reason"), 400)));
+        }
+        return o;
+    }
+
+    // ---- the agent updates itself last, after it has reported ----
+
+    private void selfUpdate(JSONObject a) {
+        if (a == null) return;
+        try {
+            long have = DeviceFacts.ownVersionCode(ctx);
+            long want = a.optLong("version_code");
+            if (want <= have) return;
+            log.line("a newer TV Patcher is offered: " + want + " (this is " + have + ")");
+            step("Updating TV Patcher itself");
+            File apk = fetch(prefs.server() + a.getString("url"), a.getString("sha256").toLowerCase(Locale.ROOT), a.optLong("size"), "TV Patcher");
+            Installer.Result r = Installer.install(ctx, apk, SELF, launcher, log);
+            log.line("self-update result: " + r);
+            if (r.needsUser) {
+                String why = "TV Patcher has a newer version but Android wants a confirmation the first time. Open TV Patcher and press “Confirm”.";
+                addPending(SELF, SELF, "TV Patcher", "confirm", why);
+                prefs.put("pending_json", pending.toString());
+            } else if (!r.ok()) {
+                problems.add(new Problem("self", "Updating TV Patcher itself failed: " + r, true));
+            }
+        } catch (Exception e) {
+            log.error("updating TV Patcher itself", e);
+            problems.add(new Problem("self", "Updating TV Patcher itself failed: " + e, true));
+        }
+    }
+
+    // ---- messages ----
+
+    private static String stamp() {
+        return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+    }
+
+    private String tvName() {
+        String n = prefs.get("name");
+        return n.isEmpty() ? DeviceFacts.name(ctx) : n;
+    }
+
+    /** What to say once a check is over: problems with the log attached, recoveries, and what was installed. */
+    private void notifyOutcome() {
+        if (!tg.ready()) {
+            if (!problems.isEmpty()) log.line("Telegram is not set up on this TV: the problems above are not sent anywhere");
+            return;
+        }
+        String alerted = prefs.get("alert_keys");
+        List<String> now = new ArrayList<>();
+        for (Problem p : problems) {
+            now.add(p.key);
+            String sig = Integer.toHexString(p.summary.hashCode());
+            String prev = prefs.get("alert_" + p.key);
+            long at = 0;
+            String prevSig = "";
+            int bar = prev.indexOf('|');
+            if (bar > 0) {
+                prevSig = prev.substring(0, bar);
+                try { at = Long.parseLong(prev.substring(bar + 1)); } catch (NumberFormatException ignored) { /* never sent */ }
+            }
+            boolean sameAsBefore = prevSig.equals(sig) && System.currentTimeMillis() - at < 24L * 3600 * 1000;
+            if (sameAsBefore) {
+                log.line("not sending again (already sent today): " + p.summary);
+                continue;
+            }
+            String text = tvName() + ": " + p.summary;
+            String err = p.withLog
+                    ? tg.document("tvagent-" + safe(tvName()) + "-" + stamp() + ".txt", log.currentText(), text)
+                    : tg.message(text);
+            if (err != null) {
+                log.line("could not send the alert: " + err);
+                if (p.withLog) queue(text);
+            } else {
+                prefs.put("alert_" + p.key, sig + "|" + System.currentTimeMillis());
+            }
+        }
+        StringBuilder keep = new StringBuilder();
+        for (String k : alerted.isEmpty() ? new String[0] : alerted.split(",")) {
+            if (now.contains(k)) continue;
+            prefs.remove("alert_" + k);
+            String err = tg.message(tvName() + ": ✓ " + recovered(k));
+            if (err != null) log.line("could not send the all-clear: " + err);
+        }
+        for (String k : now) {
+            if (keep.length() > 0) keep.append(',');
+            keep.append(k);
+        }
+        prefs.put("alert_keys", keep.toString());
+        if (!installed.isEmpty() && prefs.notifySuccess()) {
+            String err = tg.message(tvName() + ": installed " + String.join(", ", installed));
+            if (err != null) log.line("could not send the success message: " + err);
+        }
+    }
+
+    private static String recovered(String key) {
+        if (key.equals("server")) return "the server is reachable again";
+        if (key.startsWith("pending:")) return key.substring(8) + " no longer needs a confirmation";
+        if (key.startsWith("app:")) return key.substring(4) + " is fine again";
+        return key + " is fine again";
+    }
+
+    private static String safe(String s) { return s.replaceAll("[^A-Za-z0-9._-]", "_"); }
+
+    // ---- a log that could not be sent is kept for the next check ----
+
+    private void queue(String caption) {
+        try {
+            File f = new File(ctx.getFilesDir(), "outbox.txt");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                o.write(log.currentText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            prefs.put("outbox_caption", caption);
+            log.line("the log is kept and will be sent at the next check that has a network");
+        } catch (Exception e) {
+            log.error("could not keep the log for later", e);
+        }
+    }
+
+    private void flushOutbox() {
+        File f = new File(ctx.getFilesDir(), "outbox.txt");
+        if (!f.exists() || !tg.ready()) return;
+        try {
+            byte[] b = new byte[(int) Math.min(f.length(), 1024 * 1024)];
+            try (InputStream in = new FileInputStream(f)) { //noinspection ResultOfMethodCallIgnored
+                in.read(b);
+            }
+            String err = tg.document("tvagent-" + safe(tvName()) + "-late.txt", new String(b, java.nio.charset.StandardCharsets.UTF_8),
+                    "(sent late) " + prefs.get("outbox_caption"));
+            if (err == null) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            else log.line("the kept log still could not be sent: " + err);
+        } catch (Exception e) {
+            log.error("sending the kept log", e);
+        }
+    }
+
+    private boolean sendRequestedLog() {
+        log.line("the page asked for the debug log");
+        String text = log.allText();
+        boolean ok = false;
+        try {
+            Http.Reply r = Http.request(log, "POST", prefs.server() + "/agent/log", prefs.token(), text, "text/plain");
+            ok = r.ok();
+        } catch (Exception e) {
+            log.error("uploading the log", e);
+        }
+        if (tg.ready()) {
+            String err = tg.document("tvagent-" + safe(tvName()) + "-" + stamp() + ".txt", text, tvName() + ": debug log you asked for");
+            if (err != null) log.line("could not send the log to Telegram: " + err);
+            else ok = true;
+        }
+        return ok;
+    }
+
+    /** "Send debug log" on the TV: no check, just the logs so far. Returns null when sent, else why not. */
+    static String sendLogNow(Context c) {
+        Prefs p = new Prefs(c);
+        AgentLog l = new AgentLog(c);
+        l.hide(p.token());
+        l.hide(p.telegramToken());
+        Telegram t = new Telegram(p, l);
+        String n = p.get("name");
+        if (n.isEmpty()) n = DeviceFacts.name(c);
+        String text = DeviceFacts.header(c, p) + "\n" + l.allText();
+        return t.document("tvagent-" + safe(n) + "-" + stamp() + ".txt", text, n + ": debug log");
+    }
+
+    /** "Send test message" in Settings. Null when sent. */
+    static String testMessage(Context c) {
+        Prefs p = new Prefs(c);
+        AgentLog l = new AgentLog(c);
+        l.hide(p.telegramToken());
+        Telegram t = new Telegram(p, l);
+        String n = p.get("name");
+        return t.message((n.isEmpty() ? DeviceFacts.name(c) : n) + ": this is a test message from TV Patcher on the TV.");
+    }
+}

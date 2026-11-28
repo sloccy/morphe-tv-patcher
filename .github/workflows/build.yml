@@ -116,10 +116,67 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # TV Patcher, the app on each TV: it pulls updates from this server and installs them. Built with
+  # the SDK tools on the runner, then baked into the image.
+  tvagent:
+    name: Build TV app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # enough to see what the last commit changed
+
+      # tvagent/version is what lets Android update the app over the top instead of the app
+      # having to be uninstalled, so it has to go up whenever the app changes.
+      - name: The app's version must be bumped when the app changes
+        run: |
+          git rev-parse HEAD~1 >/dev/null 2>&1 || exit 0
+          app=$(git diff --name-only HEAD~1 HEAD -- tvagent/AndroidManifest.xml tvagent/src tvagent/res)
+          ver=$(git diff --name-only HEAD~1 HEAD -- tvagent/version)
+          if [ -n "$app" ] && [ -z "$ver" ]; then
+            echo "::error::$app changed but tvagent/version did not. Bump it, or every TV has to uninstall the app to take the update."
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+          cache: true
+
+      # Signing every build with the same certificate is what lets a TV take the helper as an
+      # update instead of having to remove it first. Without the secret the build still works and
+      # falls back to a throw-away key, so a fork or a missing secret is not a failure.
+      - name: Build and sign the APK
+        env:
+          TVAGENT_KEYSTORE_B64: ${{ secrets.TVAGENT_KEYSTORE_B64 }}
+          TVAGENT_KEYSTORE_PASS: ${{ secrets.TVAGENT_KEYSTORE_PASS }}
+        run: |
+          if [ -n "${TVAGENT_KEYSTORE_B64:-}" ]; then
+            ks=$(mktemp)
+            printf %s "$TVAGENT_KEYSTORE_B64" | base64 -d > "$ks"
+            export TVAGENT_KEYSTORE="$ks"
+          fi
+          tvagent/build.sh
+
+      - name: Check the APK is the app (package, permissions, version)
+        run: TVAGENT_APK="$PWD/tvagent/out/tvagent.apk" go test -count=1 -run TestTheBuiltAPKIsTheAgent -v ./internal/agentapi
+
+      - name: Keep the APK for the image build
+        uses: actions/upload-artifact@v7
+        with:
+          name: tvagent-apk
+          path: tvagent/out/tvagent.apk
+          if-no-files-found: error
+          retention-days: 3
+
   # On PRs: compile check only. On pushes: build natively per architecture, push by digest.
   build:
     name: Build ${{ matrix.arch }}
-    needs: [lint, tools, bootadb]
+    needs: [lint, tools, bootadb, tvagent]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -153,6 +210,13 @@ jobs:
         with:
           name: bootadb-apk
           path: bootadb/out
+
+      - name: Get the TV app APK
+        if: github.event_name != 'pull_request'
+        uses: actions/download-artifact@v8
+        with:
+          name: tvagent-apk
+          path: tvagent/out
 
       - name: Extract metadata
         if: github.event_name != 'pull_request'
@@ -294,7 +358,7 @@ jobs:
           docker run --rm "$IMG" version
           docker run --rm --entrypoint java "$IMG" -jar /opt/morphe/morphe.jar --version
           docker run --rm --entrypoint apksigner "$IMG" --version
-          docker run --rm --entrypoint ls "$IMG" -l /opt/bootadb/bootadb.apk
+          docker run --rm --entrypoint ls "$IMG" -l /opt/bootadb/bootadb.apk /opt/tvagent/tvagent.apk
           docker run --rm --entrypoint adb "$IMG" version
           # the real Morphe call the patcher makes, against the official patches (no single maintainer to rely on)
           docker run --rm --entrypoint java "$IMG" -jar /opt/morphe/morphe.jar \
@@ -307,6 +371,9 @@ jobs:
           for i in $(seq 1 30); do curl -sf localhost:8093/api/health && break; sleep 2; done
           test "$(curl -sf localhost:8093/api/health)" = ok
           curl -sf localhost:8093/ | grep -q "TV Patcher"
+          # the TV app is served for the first install on a TV, and a TV can ask the server it is there
+          curl -sf localhost:8093/agent.apk -o "$RUNNER_TEMP/agent.apk" && test -s "$RUNNER_TEMP/agent.apk"
+          curl -sf localhost:8093/agent/ping | grep -q tv-patcher
           for i in $(seq 1 20); do
             s=$(docker inspect -f '{{.State.Health.Status}}' tp); echo "health: $s"
             [ "$s" = healthy ] && break; sleep 6

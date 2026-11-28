@@ -207,6 +207,10 @@ type Store struct {
 	settings Settings
 	state    stateFile
 	ports    map[string]int
+	// agents are the apps on the TVs that pull their updates; enrollments are TVs waiting for the
+	// person to type the code they show (kept in memory only: a restart just starts the pairing again).
+	agents      agentFile
+	enrollments map[string]*Enrollment
 }
 
 // Open loads (or starts empty) the files in dir.
@@ -214,8 +218,9 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, ports: map[string]int{}}
-	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state, "adb_ports.json": &s.ports} {
+	s := &Store{dir: dir, ports: map[string]int{}, enrollments: map[string]*Enrollment{}}
+	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state, "adb_ports.json": &s.ports,
+		"agents.json": &s.agents} {
 		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // our own data directory
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -235,6 +240,12 @@ func Open(dir string) (*Store, error) {
 	}
 	if s.state.Devices == nil {
 		s.state.Devices = map[string]*DeviceInfo{}
+	}
+	if s.agents.Agents == nil {
+		s.agents.Agents = map[string]*Agent{}
+	}
+	if s.agents.Desired == nil {
+		s.agents.Desired = map[string]*Desired{}
 	}
 	return s, nil
 }
@@ -341,6 +352,21 @@ func (s *Store) AddDevice(name, host string) (Device, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	d, err := s.addDeviceLocked(name, host)
+	if err != nil {
+		return Device{}, err
+	}
+	return d, s.write("settings.json", s.settings)
+}
+
+// addDeviceLocked adds a device to the settings in memory; the caller saves them.
+func (s *Store) addDeviceLocked(name, host string) (Device, error) {
+	if name == "" || len(name) > 60 {
+		return Device{}, errors.New("name must be 1-60 characters")
+	}
+	if !ValidHost(host) {
+		return Device{}, fmt.Errorf("cannot add a device at %q: pick an existing device to link this TV to instead", host)
+	}
 	base := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if base == "" {
 		base = "device"
@@ -356,7 +382,7 @@ func (s *Store) AddDevice(name, host string) (Device, error) {
 	}
 	d := Device{ID: id, Name: name, Host: host, Apps: []AppChoice{}}
 	s.settings.Devices = append(s.settings.Devices, d)
-	return d, s.write("settings.json", s.settings)
+	return d, nil
 }
 
 func (s *Store) deviceIndex(id string) int {
@@ -384,6 +410,16 @@ func (s *Store) RemoveDevice(id string) error {
 	}
 	delete(s.ports, id)
 	delete(s.state.Devices, id)
+	delete(s.agents.Agents, id)
+	for k := range s.agents.Desired {
+		if strings.HasPrefix(k, id+"/") {
+			delete(s.agents.Desired, k)
+		}
+	}
+	_ = os.Remove(s.agentLogPath(id))
+	if err := s.writeAgents(); err != nil {
+		return err
+	}
 	if err := s.write("state.json", s.state); err != nil {
 		return err
 	}

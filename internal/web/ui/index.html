@@ -371,6 +371,67 @@ function reachLine(dev) {
   return h("div", { class: "reachline bad" }, "Not answering" + since + ". If the TV is on, Wireless debugging is off: turn it on in Developer options and tick “Always allow on this network”.");
 }
 
+// The app on the TV: when it last checked in, what it said, and what needs somebody at the TV.
+function agentLine(dev) {
+  const a = dev.agent;
+  if (!a) return null;
+  const r = a.report || {};
+  const seen = a.last_seen ? "checked in " + when(a.last_seen) : "has not checked in yet";
+  const bad = r.result && r.result !== "ok";
+  const wanted = Object.keys(dev.wanted || {}).length;
+  return h("div", { class: "reachline" + (bad ? " bad" : "") },
+    "TV app " + (a.version ? "v" + a.version + " " : "") + seen + (r.result ? " · " + (bad ? r.result : "all good") : "") +
+    (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : ""),
+    (r.pending || []).length ? h("ul", {}, r.pending.map(p => h("li", { class: "warn" }, p.reason + " (open TV Patcher on the TV and press Confirm)"))) : null);
+}
+
+async function doSendLog(dev) {
+  await act({ key: "slog-" + dev.id, scope: "device:" + dev.id, progress: "Asking the TV…", run: () => api("POST", "/api/devices/" + encodeURIComponent(dev.id) + "/agent/sendlog"),
+    ok: "Asked. The TV sends its log to Telegram and here at its next check (or press “Check now” on the TV).", sticky: true });
+}
+async function doViewLog(dev) {
+  try {
+    const r = await fetch("/api/devices/" + encodeURIComponent(dev.id) + "/agent/log");
+    const text = r.ok ? await r.text() : "No log has been uploaded yet. Press “Ask for log”.";
+    const w = window.open("", "_blank");
+    if (w) { w.document.title = dev.name + " log"; const pre = w.document.createElement("pre"); pre.textContent = text; w.document.body.append(pre); }
+  } catch (e) { say("device:" + dev.id, "error", "Could not load the log: " + e.message); render(); }
+}
+async function doUnpairApp(dev) {
+  if (!confirm("Unpair the TV Patcher app on " + dev.name + "? It stops getting updates until it is paired again. Nothing is uninstalled.")) return;
+  await act({ key: "unpairapp-" + dev.id, scope: "device:" + dev.id, run: () => api("DELETE", "/api/devices/" + encodeURIComponent(dev.id) + "/agent"), ok: "Unpaired." });
+}
+
+// TVs that opened TV Patcher and are showing a code, waiting for someone to type it here.
+function waitingSection() {
+  const list = server.enrollments || [];
+  if (!list.length) return null;
+  return h("section", { class: "card sec" },
+    h("strong", {}, "Waiting TVs"),
+    h("div", { class: "sub" }, "Type the six-digit code the TV is showing, then choose which device it is."),
+    list.map(e => {
+      const code = "ec-" + e.id, dev = "ed-" + e.id;
+      return h("div", { class: "row gap-top" },
+        h("span", {}, h("strong", {}, e.name || "A TV"), " ", h("span", { class: "sub" }, (e.model ? e.model + " · " : "") + e.host)),
+        textField(code, "Code from the TV", "6-digit code", { inputmode: "numeric", style: "width:120px",
+          oninput: ev => { ev.target.value = ev.target.value.replace(/\D/g, "").slice(0, 6); fields[code] = ev.target.value; } }),
+        h("select", { id: dev, "aria-label": "Which device", onchange: ev => { fields[dev] = ev.target.value; } },
+          h("option", { value: "" }, "New device (" + (e.name || e.host) + ")"),
+          (server.devices || []).map(d => h("option", { value: d.id, selected: fields[dev] === d.id }, d.name))),
+        h("button", { class: "primary", id: "approve-" + e.id, disabled: busy.has("approve-" + e.id), onclick: () => doApprove(e) }, "Approve"));
+    }),
+    msgLine("waiting"));
+}
+async function doApprove(e) {
+  const code = (fields["ec-" + e.id] || "").replace(/\D/g, "");
+  if (code.length !== 6) { say("waiting", "error", "Enter the six-digit code the TV is showing."); focusId = "ec-" + e.id; render(); return; }
+  await act({ key: "approve-" + e.id, scope: "waiting", progress: "Pairing…", run: async () => {
+    const d = await api("POST", "/api/enrollments/" + encodeURIComponent(e.id) + "/approve", { code, device_id: fields["ed-" + e.id] || "", name: e.name });
+    delete fields["ec-" + e.id]; delete fields["ed-" + e.id];
+    return d;
+  }, ok: d => "Paired with " + d.name + ". Tick its apps and press Run now." });
+}
+
 function deviceCard(dev) {
   const scope = "device:" + dev.id;
   const sel = selection(dev);
@@ -411,7 +472,7 @@ function deviceCard(dev) {
     : h("span", { class: "chip warn", title: "This TV would not take adb_allowed_connection_time=0, so Android drops an unused pairing key after " + expiry + "ms. tv-patcher connects at least every 5 days to stop that" }, "expires pairings");
   const details = cpu || helper || expiryChip ? det("info:" + dev.id, false, false, { class: "sub-details" }, "Details",
     h("div", { class: "row tight gap-top" }, cpu, helper, expiryChip)) : null;
-  const pairChip = paired ? h("span", { class: "chip" }, "paired") : (cpu ? null : h("span", { class: "chip warn" }, "not paired yet"));
+  const pairChip = dev.agent ? h("span", { class: "chip" }, "TV app ✓") : paired ? h("span", { class: "chip" }, "paired") : (cpu ? null : h("span", { class: "chip warn" }, "not paired yet"));
 
   const pairBusy = busy.has("pair-" + dev.id);
   const pairForm = ui.pair[dev.id] ? h("div", { class: "row gap-top" },
@@ -428,15 +489,18 @@ function deviceCard(dev) {
       h("strong", {}, h("span", { class: "dot " + (last.length ? (offline ? "bad" : "ok") : "") }), dev.name),
       h("span", { class: "sub" }, dev.host), pairChip),
     step ? h("div", { class: "stepline", role: "status" }, step + "…") : null,
-    reachLine(dev),
+    dev.agent ? agentLine(dev) : reachLine(dev),
     h("div", { class: "row gap-top" },
-      h("button", { id: "run-" + dev.id, disabled: busy.has("run-" + dev.id), onclick: () => doRun(dev.id, dev.name) }, "Run now"),
-      h("button", { id: "test-" + dev.id, disabled: testing, title: "Looks at the network only: nothing connects to the TV, so it shows no notice", onclick: () => doTest(dev, false) }, "Test"),
-      h("button", { id: "ftest-" + dev.id, disabled: testing, title: "Really connects: checks the pairing, reads the CPU and updates the boot helper. The TV shows its 'debugging connected' notice.", onclick: () => doTest(dev, true) }, "Full test"),
+      h("button", { id: "run-" + dev.id, disabled: busy.has("run-" + dev.id), title: dev.agent ? "Builds what is needed and tells the TV; it installs at its next check" : null, onclick: () => doRun(dev.id, dev.name) }, "Run now"),
+      dev.agent ? h("button", { id: "slog-" + dev.id, disabled: busy.has("slog-" + dev.id), title: "The TV sends its debug log to Telegram and to this page at its next check", onclick: () => doSendLog(dev) }, "Ask for log") : null,
+      dev.agent && dev.agent.report && dev.agent.report.log_at ? h("button", { id: "vlog-" + dev.id, title: "The log the TV uploaded " + when(dev.agent.report.log_at), onclick: () => doViewLog(dev) }, "View log") : null,
+      dev.agent ? null : h("button", { id: "test-" + dev.id, disabled: testing, title: "Looks at the network only: nothing connects to the TV, so it shows no notice", onclick: () => doTest(dev, false) }, "Test"),
+      dev.agent ? null : h("button", { id: "ftest-" + dev.id, disabled: testing, title: "Really connects: checks the pairing, reads the CPU and updates the boot helper. The TV shows its 'debugging connected' notice.", onclick: () => doTest(dev, true) }, "Full test"),
       h("span", { class: "grow" }),
-      h("button", { id: "pair-" + dev.id, onclick: () => { ui.pair[dev.id] = !ui.pair[dev.id]; render(); if (ui.pair[dev.id]) findPairPort(dev); } }, "Pair…"),
+      dev.agent ? h("button", { id: "unpairapp-" + dev.id, disabled: busy.has("unpairapp-" + dev.id), onclick: () => doUnpairApp(dev) }, "Unpair app")
+                : h("button", { id: "pair-" + dev.id, onclick: () => { ui.pair[dev.id] = !ui.pair[dev.id]; render(); if (ui.pair[dev.id]) findPairPort(dev); } }, "Pair…"),
       h("button", { class: "danger", id: "rm-" + dev.id, disabled: busy.has("rm-" + dev.id), onclick: () => doRemove(dev) }, "Remove")),
-    pairForm,
+    dev.agent ? null : pairForm,
     msgLine(scope),
     details,
     det("apps:" + dev.id, true, dirty || saving, { class: "sub-details" }, appsSummary(dev),
@@ -762,8 +826,7 @@ function gettingStarted() {
   const devs = server.devices || [];
   const steps = [
     ["Add a patch repository under Patch sources.", (server.sources || []).length > 0],
-    ["Add your TV under Devices.", devs.length > 0],
-    ["Press Pair… on its card and follow the prompt.", devs.some(d => d.info && d.info.paired_at)],
+    ["Install TV Patcher on your TV and open it; type its code under Waiting TVs. (Or add the TV by IP address under Devices and press Pair…)", devs.some(d => d.agent || (d.info && d.info.paired_at))],
     ["Tick apps and press Save.", devs.some(d => (d.effective || []).length > 0)],
   ];
   if (steps.every(s => s[1])) return null;
@@ -787,7 +850,7 @@ function devicesSection() {
     devs.length ? devs.map(deviceCard) : h("div", { class: "card empty" }, "No devices yet. Add one below."),
     h("div", { class: "card" },
       h("strong", {}, "Add a device"),
-      h("div", { class: "sub" }, "Turn on Developer options → Wireless debugging on the TV, then enter its IP address. Give the TV a fixed IP in your router."),
+      h("div", { class: "sub" }, "Easiest: install TV Patcher on the TV (open http://<this server>/agent.apk in the Downloader app) and open it; the TV appears under “Waiting TVs” above. Or add one by its IP address for the older way, over Wireless debugging."),
       h("div", { class: "row gap-top" },
         textField("newname", "Device name", "Name (Living room)", { maxlength: 60 }),
         textField("newhost", "IP address", "IP address (10.0.0.6)", { maxlength: 253 }),
@@ -817,6 +880,7 @@ function build() {
     fails >= 2 ? h("div", { class: "banner", role: "alert" }, "Can't reach TV Patcher. Retrying every few seconds.") : null,
     pageBroken ? h("div", { class: "banner", role: "alert" }, "Something broke on this page. Reload it.") : null,
     gettingStarted(),
+    waitingSection(),
     devicesSection(),
     setsSection(),
     patchesSection(),

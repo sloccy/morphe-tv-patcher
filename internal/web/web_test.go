@@ -1007,3 +1007,29 @@ func TestPatchChoiceIsSavedShownAndValidated(t *testing.T) {
 		t.Errorf("reset left %+v", ov)
 	}
 }
+
+func TestAgentRoutesAreNotBehindThePageGuardsButThePageIs(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "agent") })
+	s := &Server{Store: st, Backend: &fakeBackend{}, Log: ring{}, Version: "test", Agent: agent}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	// the TV is no web page: it sends no Origin, may use any content type, and is not held to the page's size limit
+	if code, body := do(t, srv, "POST", "/agent/enroll", "x", map[string]string{"Content-Type": "text/plain"}); code != http.StatusOK || body != "agent" {
+		t.Fatalf("/agent/enroll: %d %q", code, body)
+	}
+	if code, _ := do(t, srv, "GET", "/agent.apk", "", nil); code != http.StatusOK {
+		t.Fatalf("/agent.apk: %d", code)
+	}
+	// the page keeps every guard, including for the new approval route
+	if code, _ := do(t, srv, "POST", "/api/enrollments/x/approve", `{"code":"123456"}`, map[string]string{"Origin": "http://evil.example"}); code != http.StatusForbidden {
+		t.Fatalf("a cross-origin approval got %d", code)
+	}
+	if code, _ := do(t, srv, "POST", "/api/enrollments/nope/approve", `{"code":"123456"}`, nil); code != http.StatusBadRequest {
+		t.Fatalf("approving an unknown pairing got %d", code)
+	}
+}
