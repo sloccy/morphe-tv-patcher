@@ -444,6 +444,10 @@ func (r *Runner) step(devs []*conn, text string) {
 	for _, c := range devs {
 		if c.dev.ID != "" {
 			r.status.Steps[c.dev.ID] = text
+			if p, ok := r.Store.Preparing(c.dev.ID); ok { // the TV, if it asks now, is told what the server is doing
+				p.Step = text
+				r.Store.SetPreparing(c.dev.ID, p)
+			}
 		}
 	}
 }
@@ -490,6 +494,9 @@ type conn struct {
 	// agent is true for a TV that runs the TV Patcher app: the server never connects to it, it
 	// only records which build the TV should have and the app pulls it.
 	agent bool
+	// staged holds the builds made for an agent TV during this run. They are published together
+	// when its last app is finished (commit), never one at a time.
+	staged map[string]store.Desired
 }
 
 // keyExpirySafety is how long tv-patcher lets a TV go untouched while Android is still counting
@@ -664,6 +671,32 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 		srcs[k.src] = r.loadSource(ctx, src)
 	}
 
+	// A TV is handed its apps together: once every app in its set has been built or has failed, not
+	// as each one finishes. remaining counts the apps still to do for each such TV.
+	remaining := map[string]int{}
+	for _, k := range keys {
+		for _, c := range byApp[k] {
+			if c.agent {
+				remaining[c.dev.ID]++
+			}
+		}
+	}
+	for id, n := range remaining {
+		r.Store.SetPreparing(id, store.Prep{Total: n, Since: r.Now()})
+	}
+	defer func() { // whatever happens, no TV is left waiting for this run
+		for id := range remaining {
+			r.Store.ClearPreparing(id)
+		}
+	}()
+	finished := func(k appKey) {
+		for _, c := range byApp[k] {
+			if c.agent {
+				r.notePrepared(ctx, c, remaining, &out)
+			}
+		}
+	}
+
 	warned := map[string]bool{}
 	for _, k := range keys {
 		ld := srcs[k.src]
@@ -673,6 +706,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				out = append(out, Result{Device: c.dev.Name, Package: k.pkg, Name: patches.PrettyName(k.pkg), OK: false, Alert: alert && i == 0, Short: "Patch source " + ld.src.Repo + " unavailable",
 					Message: fmt.Sprintf("%s: patch source %s unavailable: %v", patches.PrettyName(k.pkg), ld.src.Repo, ld.err)})
 			}
+			finished(k)
 			continue
 		}
 		if ld.warn != "" {
@@ -685,6 +719,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 			r.noteRecovered("source:" + k.src)
 		}
 		out = append(out, r.app(ctx, o, ld, k.pkg, byApp[k])...)
+		finished(k)
 	}
 	r.finishFixedPort(ctx, conns) // last: it restarts adbd, which drops the connection
 	for i := range conns {

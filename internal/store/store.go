@@ -211,6 +211,7 @@ type Store struct {
 	// person to type the code they show (kept in memory only: a restart just starts the pairing again).
 	agents      agentFile
 	enrollments map[string]*Enrollment
+	preparing   map[string]Prep
 }
 
 // Open loads (or starts empty) the files in dir.
@@ -218,7 +219,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, ports: map[string]int{}, enrollments: map[string]*Enrollment{}}
+	s := &Store{dir: dir, ports: map[string]int{}, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}}
 	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state, "adb_ports.json": &s.ports,
 		"agents.json": &s.agents} {
 		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // our own data directory

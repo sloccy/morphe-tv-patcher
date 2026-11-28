@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestDevicesPersistAndIDsAreUnique(t *testing.T) {
@@ -548,5 +549,50 @@ func TestSetPatchChoiceKeepsOtherOverrideFieldsAndDropsEmptyOnes(t *testing.T) {
 	}
 	if st.SetPatchChoice("../x", nil, nil) == nil {
 		t.Error("an invalid package name must be refused")
+	}
+}
+
+func TestSetDesiredBatchIsAllOrNothing(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := st.AddDevice("TV", "10.0.0.8")
+	e, _, _ := st.NewEnrollment("TV", "m", "10.0.0.8", []string{"armeabi-v7a"}, 34, time.Now())
+	if _, err := st.ApproveEnrollment(e.ID, e.Code, dev.ID, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	good := Desired{APKVersion: "1", ContentID: "1:a", File: "/a", SHA256: "aa"}
+	if err := st.SetDesiredBatch(dev.ID, map[string]Desired{"com.a.one": good, "bad name!": good}); err == nil {
+		t.Fatal("a bad package name was accepted")
+	}
+	if n := len(st.Desired(dev.ID)); n != 0 {
+		t.Fatalf("a rejected batch wrote %d builds", n)
+	}
+	if err := st.SetDesiredBatch(dev.ID, map[string]Desired{"com.a.one": good, "com.a.two": good}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(st.Desired(dev.ID)); n != 2 {
+		t.Fatalf("batch wrote %d builds, want 2", n)
+	}
+	if err := st.SetDesiredBatch("nobody", map[string]Desired{"com.a.one": good}); err == nil {
+		t.Fatal("a batch for a device with no agent was accepted")
+	}
+}
+
+func TestPreparingIsInMemoryOnly(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir)
+	st.SetPreparing("tv", Prep{Total: 3})
+	if p, ok := st.Preparing("tv"); !ok || p.Total != 3 {
+		t.Fatalf("preparing = %+v %v", p, ok)
+	}
+	again, _ := Open(dir)
+	if _, ok := again.Preparing("tv"); ok {
+		t.Fatal("a restart must not leave a TV waiting for a run that no longer exists")
+	}
+	st.ClearPreparing("tv")
+	if _, ok := st.Preparing("tv"); ok {
+		t.Fatal("preparing stayed after it was cleared")
 	}
 }

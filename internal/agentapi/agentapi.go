@@ -298,6 +298,15 @@ type manifestOut struct {
 	Telegram      map[string]string `json:"telegram"`
 	Agent         *manifestAgent    `json:"agent,omitempty"`
 	Packages      []manifestPackage `json:"packages"`
+	// Preparing is present while the server is still building this TV's apps. Packages is then still
+	// the last complete set: the new one is published all at once when it is ready.
+	Preparing *manifestPrep `json:"preparing,omitempty"`
+}
+
+type manifestPrep struct {
+	Total int    `json:"total"`
+	Done  int    `json:"done"`
+	Step  string `json:"step"`
 }
 
 func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, a store.Agent) {
@@ -313,6 +322,9 @@ func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, a store.Agent)
 		out.Packages = append(out.Packages, manifestPackage{Package: d.Package, InstalledPackage: d.InstalledPackage, Name: d.Name,
 			Version: d.APKVersion, Patches: d.PatchesVersion, ContentID: d.ContentID, SHA256: d.SHA256, Size: d.Size,
 			URL: "/agent/apk/" + d.SHA256, AllowUninstall: d.AllowUninstall, ForceSeq: d.ForceSeq})
+	}
+	if p, ok := s.Store.Preparing(a.DeviceID); ok {
+		out.Preparing = &manifestPrep{Total: p.Total, Done: p.Done, Step: p.Step}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -379,9 +379,10 @@ function agentLine(dev) {
   const seen = a.last_seen ? "checked in " + when(a.last_seen) : "has not checked in yet";
   const bad = r.result && r.result !== "ok";
   const wanted = Object.keys(dev.wanted || {}).length;
+  const prep = dev.preparing ? " · building its apps: " + dev.preparing.done + " of " + dev.preparing.total + " done; they reach the TV together when all are ready" : "";
   return h("div", { class: "reachline" + (bad ? " bad" : "") },
     "TV app " + (a.version ? "v" + a.version + " " : "") + seen + (r.result ? " · " + (bad ? r.result : "all good") : "") +
-    (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : "") +
+    (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : "") + prep +
     (r.late_minutes ? " · checks are running " + Math.round(r.late_minutes / 60 * 10) / 10 + " h late (Android is deferring them" + (r.standby_bucket >= 40 ? ": the app is in its “rare” standby bucket" : "") + ")" : ""),
     (r.pending || []).length ? h("ul", {}, r.pending.map(p => h("li", { class: "warn" }, p.reason + " (open TV Patcher on the TV and press Confirm)"))) : null);
 }

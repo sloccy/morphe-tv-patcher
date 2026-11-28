@@ -284,7 +284,8 @@ type deviceRow struct {
 	Is64      bool                     `json:"is64"`
 	Plan      map[string]appPlan       `json:"plan"` // what the next run does for each app
 	Agent     *agentRow                `json:"agent,omitempty"`
-	Wanted    map[string]string        `json:"wanted,omitempty"` // package -> version queued for the TV to take
+	Wanted    map[string]string        `json:"wanted,omitempty"`    // package -> version queued for the TV to take
+	Preparing *store.Prep              `json:"preparing,omitempty"` // the run is still building this TV's set; it is published all at once
 }
 
 // agentRow is what the page shows about a TV's app.
@@ -392,6 +393,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		}
 		if a, ok := s.Store.Agent(d.ID); ok {
 			row.Agent = &agentRow{EnrolledAt: a.EnrolledAt, LastSeen: a.LastSeen, Version: a.Version, SendLog: a.SendLog, Report: a.Report}
+			if p, ok := s.Store.Preparing(d.ID); ok {
+				row.Preparing = &p
+			}
 			row.Wanted = map[string]string{}
 			for pkg, w := range s.Store.Desired(d.ID) {
 				row.Wanted[pkg] = w.APKVersion

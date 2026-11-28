@@ -242,6 +242,60 @@ func (s *Store) SetDesired(deviceID, pkg string, d Desired) error {
 	return s.writeAgents()
 }
 
+// SetDesiredBatch records several wanted builds for one device in a single write, so a TV that
+// asks for its list never sees some of them new and the rest old.
+func (s *Store) SetDesiredBatch(deviceID string, m map[string]Desired) error {
+	for pkg, d := range m {
+		if !ValidPackage(pkg) || (d.InstalledPackage != "" && !ValidPackage(d.InstalledPackage)) {
+			return fmt.Errorf("%q is not a valid package name", pkg)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.agents.Agents[deviceID]; !ok {
+		return errors.New("no agent for this device")
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	for pkg, d := range m {
+		d.Package = pkg
+		s.agents.Desired[deviceID+"/"+pkg] = &d
+	}
+	return s.writeAgents()
+}
+
+// Prep says a run is still building a device's set of apps. It is kept in memory only, so a
+// restart can never leave a TV waiting for a run that no longer exists.
+type Prep struct {
+	Total int       `json:"total"`
+	Done  int       `json:"done"`
+	Step  string    `json:"step"`
+	Since time.Time `json:"since"`
+}
+
+// SetPreparing records (or updates) the progress of the run building a device's apps.
+func (s *Store) SetPreparing(deviceID string, p Prep) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.preparing[deviceID] = p
+}
+
+// Preparing returns the progress of a device's set, if a run is building it now.
+func (s *Store) Preparing(deviceID string) (Prep, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.preparing[deviceID]
+	return p, ok
+}
+
+// ClearPreparing says the run has finished with a device's set (published or given up).
+func (s *Store) ClearPreparing(deviceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.preparing, deviceID)
+}
+
 // ClearDesired drops the wanted build of an app a device no longer gets.
 func (s *Store) ClearDesired(deviceID, pkg string) error {
 	s.mu.Lock()

@@ -2,9 +2,13 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
+	"github.com/sloccy/morphe-tv-patcher/internal/sources"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
 
@@ -121,5 +125,114 @@ func TestDroppingAnAppForgetsItsWantedBuildButTheFileSurvivesUntilTaken(t *testi
 	rg.r.Run(context.Background(), Options{})
 	if _, ok := rg.st.DesiredFor(d.ID, prime); ok {
 		t.Fatal("a build the TV no longer gets is still wanted")
+	}
+}
+
+// atPatch runs f every time the fake patcher starts building an app, with the package it is building.
+func (rg *rig) atPatch(f func(pkg string)) {
+	inner := rg.apkBody
+	rg.apkBody = func(o morphe.Options) []byte {
+		f(strings.SplitN(filepath.Base(o.Out), "-", 2)[0])
+		return inner(o)
+	}
+}
+
+func TestATVIsHandedItsWholeSetAtOnceNotOneAppAtATime(t *testing.T) {
+	rg := newRig(t)
+	rg.realAPKs()
+	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
+	rg.pairAgent(t, d, "armeabi-v7a")
+
+	var seen []int
+	var prep []store.Prep
+	rg.atPatch(func(string) {
+		seen = append(seen, len(rg.st.Desired(d.ID)))
+		p, _ := rg.st.Preparing(d.ID)
+		prep = append(prep, p)
+	})
+	rg.r.Run(context.Background(), Options{})
+
+	if len(seen) != 2 {
+		t.Fatalf("patched %d times, want 2", len(seen))
+	}
+	for i, n := range seen {
+		if n != 0 {
+			t.Fatalf("while building app %d the TV already had %d wanted builds: it must get them together", i+1, n)
+		}
+		if prep[i].Total != 2 {
+			t.Fatalf("while building, the TV is told %+v", prep[i])
+		}
+	}
+	if prep[1].Done != 1 {
+		t.Fatalf("the second app is built after one is done, got %+v", prep[1])
+	}
+	if got := rg.st.Desired(d.ID); len(got) != 2 {
+		t.Fatalf("after the run the TV wants %d builds, want both", len(got))
+	}
+	if _, ok := rg.st.Preparing(d.ID); ok {
+		t.Fatal("the TV is still told the server is preparing after the run")
+	}
+}
+
+func TestAFailedAppDoesNotHoldBackTheOthersAndKeepsItsPreviousBuild(t *testing.T) {
+	rg := newRig(t)
+	rg.realAPKs()
+	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
+	rg.pairAgent(t, d, "armeabi-v7a")
+	_ = rg.st.SetDesired(d.ID, netflix, store.Desired{APKVersion: "old-version", ContentID: "1:old", File: "/old.apk", SHA256: "aa"})
+	rg.fetchErrFor = map[string]error{netflix: &sources.FetchError{Attempts: []string{"apkmirror: blocked"}}}
+
+	res := rg.r.Run(context.Background(), Options{})
+	if w, ok := rg.st.DesiredFor(d.ID, prime); !ok || w.PatchesVersion != tag {
+		t.Fatalf("the app that built was not published: %+v %v", w, ok)
+	}
+	if w, _ := rg.st.DesiredFor(d.ID, netflix); w.APKVersion != "old-version" {
+		t.Fatalf("an app that failed must keep what the TV was told before: %+v", w)
+	}
+	failed := false
+	for _, r := range res {
+		failed = failed || (!r.OK && r.Package == netflix)
+	}
+	if !failed {
+		t.Fatalf("the failure is not reported: %+v", res)
+	}
+}
+
+func TestEachTVIsPublishedWhenItsOwnLastAppIsDone(t *testing.T) {
+	rg := newRig(t)
+	rg.realAPKs()
+	a := rg.device(t, "A", "10.0.0.8", prime)          // one app
+	b := rg.device(t, "B", "10.0.0.9", prime, netflix) // two
+	rg.pairAgent(t, a, "armeabi-v7a")
+	rg.pairAgent(t, b, "armeabi-v7a")
+
+	var aWhenNetflixBuilds, bWhenNetflixBuilds int
+	rg.atPatch(func(pkg string) {
+		if pkg == netflix {
+			aWhenNetflixBuilds = len(rg.st.Desired(a.ID))
+			bWhenNetflixBuilds = len(rg.st.Desired(b.ID))
+		}
+	})
+	rg.r.Run(context.Background(), Options{})
+	if aWhenNetflixBuilds != 1 {
+		t.Fatalf("A has only the one app and should not wait for B's second: it had %d", aWhenNetflixBuilds)
+	}
+	if bWhenNetflixBuilds != 0 {
+		t.Fatalf("B was handed %d builds before its set was complete", bWhenNetflixBuilds)
+	}
+	if len(rg.st.Desired(b.ID)) != 2 {
+		t.Fatal("B did not get both apps in the end")
+	}
+}
+
+func TestNoTVIsLeftWaitingWhenEveryPatchSourceFails(t *testing.T) {
+	rg := newRig(t)
+	rg.realAPKs()
+	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
+	rg.pairAgent(t, d, "armeabi-v7a")
+	rg.sourceErr[defSrc] = errors.New("github is down")
+	rg.r.Run(context.Background(), Options{})
+	if _, ok := rg.st.Preparing(d.ID); ok {
+		t.Fatal("the TV is still told the server is preparing")
 	}
 }

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -40,12 +41,12 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 	if o.Force {
 		want.ForceSeq++
 	}
-	if err := r.Store.SetDesired(c.dev.ID, pkg, want); err != nil {
-		res.Message = fmt.Sprintf("%s on %s: cannot record the build for the TV: %v", name, c.dev.Name, err)
-		res.Alert = true
-		return res
+	// Held back until every app for this TV has been built or has failed (see commit), so the TV
+	// is never handed some of its new apps and the rest of its old ones.
+	if c.staged == nil {
+		c.staged = map[string]store.Desired{}
 	}
-	r.dropOld(pkg, newest)
+	c.staged[pkg] = want
 	res.OK = true
 	if !o.Force && cur.ContentID == id && cur.APKVersion == newest {
 		// the rebuild is the very app the TV already has: say that the release changed nothing for it
@@ -59,7 +60,7 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 		from = "none"
 	}
 	res.Changed = true
-	res.Message = fmt.Sprintf("%s on %s: %s -> %s (patches %s) is ready for the TV, which installs it at its next check (within %s, or at once with Check now on the TV)",
+	res.Message = fmt.Sprintf("%s on %s: %s -> %s (patches %s) will be ready for the TV, which installs it at its next check (within %s, or at once with Check now on the TV)",
 		name, c.dev.Name, from, newest, tag, r.Cfg.AgentInterval)
 	slog.Info("build queued for the TV", "device", c.dev.Name, "package", pkg, "version", newest, "patches", tag)
 	return res
@@ -89,4 +90,42 @@ func fileSHA(path string) (sha string, size int64, err error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), size, nil
+}
+
+// commit publishes every build staged for a TV in one write. It is called once the last app for
+// that TV has finished, whether it was built, was already up to date or failed, so the manifest
+// the TV reads is always a complete set: the old one until now, the new one from now on.
+func (r *Runner) commit(c *conn) []Result {
+	staged := c.staged
+	c.staged = nil
+	if len(staged) == 0 {
+		return nil
+	}
+	if err := r.Store.SetDesiredBatch(c.dev.ID, staged); err != nil {
+		return []Result{{Device: c.dev.Name, OK: false, Alert: true, Short: c.dev.Name + ": could not publish its apps",
+			Message: fmt.Sprintf("%s: the apps are built but could not be recorded for the TV: %v", c.dev.Name, err)}}
+	}
+	for pkg, d := range staged {
+		r.dropOld(pkg, d.APKVersion)
+	}
+	slog.Info("published the set of apps for the TV", "device", c.dev.Name, "apps", len(staged))
+	return nil
+}
+
+// notePrepared counts one more app finished for an agent TV, and publishes the TV's set when it
+// was the last. out is where a failure to publish is reported.
+func (r *Runner) notePrepared(ctx context.Context, c *conn, remaining map[string]int, out *[]Result) {
+	id := c.dev.ID
+	remaining[id]--
+	if p, ok := r.Store.Preparing(id); ok {
+		p.Done++
+		r.Store.SetPreparing(id, p)
+	}
+	if remaining[id] > 0 {
+		return
+	}
+	if ctx.Err() == nil { // a cancelled run publishes nothing; the next one reuses what was built
+		*out = append(*out, r.commit(c)...)
+	}
+	r.Store.ClearPreparing(id)
 }

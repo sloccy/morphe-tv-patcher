@@ -132,6 +132,7 @@ final class Checker {
                 return false;
             }
             prefs.putInt("server_fails", 0);
+            m = awaitPreparing(m);
             takeSettings(m);
             long runSeq = m.optLong("run_seq", 0);
             boolean forced = runSeq > prefs.getLong("last_run_seq", 0);
@@ -186,6 +187,53 @@ final class Checker {
         prefs.putInt("late_minutes", late > 10 ? (int) Math.min(late, 100000) : 0);
         log.line("minutes since the last scheduled check: " + gap + " (interval " + prefs.intervalMinutes() + ")"
                 + (late > 10 ? "  LATE by " + late : ""));
+    }
+
+    private static final long WAIT_MS = 30 * 60_000L;
+
+    /**
+     * While the server is still building this TV's apps the manifest keeps the last complete set, so
+     * nothing is half installed. A person who pressed Check now wants the new set, so wait for the
+     * server to publish it (up to half an hour); a background check just uses what is there.
+     */
+    private JSONObject awaitPreparing(JSONObject m) {
+        JSONObject p = m.optJSONObject("preparing");
+        if (p == null) return m;
+        if (!runNow) {
+            log.line("the server is still preparing this TV's apps (" + p.optInt("done") + " of " + p.optInt("total")
+                    + " done): using the last complete set");
+            return m;
+        }
+        long until = System.currentTimeMillis() + WAIT_MS;
+        long nextLog = 0;
+        int fails = 0;
+        while (p != null && System.currentTimeMillis() < until) {
+            String what = p.optString("step");
+            step = "Waiting for the server: " + p.optInt("done") + " of " + p.optInt("total") + " apps ready"
+                    + (what.isEmpty() ? "" : " (" + what + ")");
+            if (System.currentTimeMillis() >= nextLog) {
+                log.line("waiting for the server to finish preparing this TV's apps: " + step);
+                nextLog = System.currentTimeMillis() + 60_000L;
+            }
+            try {
+                Thread.sleep(10_000L);
+                Http.Reply r = Http.getJsonQuiet(log, prefs.server() + "/agent/manifest", prefs.token());
+                if (!r.ok()) throw new Exception("HTTP " + r.code);
+                m = new JSONObject(r.body);
+                p = m.optJSONObject("preparing");
+                fails = 0;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception e) {
+                if (++fails >= 3) {
+                    log.line("could not ask the server again (" + e + "): going on with the last answer");
+                    break;
+                }
+            }
+        }
+        log.line(p == null ? "the server has published this TV's apps" : "gave up waiting for the server after 30 minutes: using what it has now");
+        return m;
     }
 
     private boolean failed(String key, String why) {

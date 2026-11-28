@@ -269,7 +269,9 @@ type rig struct {
 	fetchABI [][]string
 	patches  int
 	fetchErr error
-	pkgName  func(path string) string
+	// fetchErrFor makes the download of one package fail while the others work
+	fetchErrFor map[string]error
+	pkgName     func(path string) string
 	// patch sources: the release each reports (default "v1.42.2"), failures, and extra lists
 	tags        map[string]string
 	sourceErr   map[string]error
@@ -337,6 +339,9 @@ func newRig(t *testing.T) *rig {
 			rg.fetchABI = append(rg.fetchABI, a.ABIs)
 			if rg.fetchErr != nil {
 				return nil, rg.fetchErr
+			}
+			if err := rg.fetchErrFor[a.Package]; err != nil {
+				return nil, err
 			}
 			path := "in.apkm"
 			if rg.cacheFetch { // a download that lands in the cache folder, as the real one does

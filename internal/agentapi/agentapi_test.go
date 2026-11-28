@@ -314,3 +314,31 @@ func TestTheDownloadPageAndFileWorkInAPlainBrowser(t *testing.T) {
 		t.Fatalf("an unknown path under /d gave %d", w.Code)
 	}
 }
+
+func TestTheManifestSaysWhenTheServerIsPreparingAndKeepsTheLastCompleteSet(t *testing.T) {
+	r := newRig(t)
+	dev, tok := r.pair()
+	pkg := "com.amazon.amazonvideo.livingroom"
+	_ = r.st.SetDesired(dev.ID, pkg, store.Desired{APKVersion: "1", ContentID: "1:old", File: "/x", SHA256: "aa"})
+
+	read := func() manifestOut {
+		var m manifestOut
+		_ = json.Unmarshal(r.do("GET", "/agent/manifest", tok, nil).Body.Bytes(), &m)
+		return m
+	}
+	if m := read(); m.Preparing != nil {
+		t.Fatalf("preparing is set with nothing running: %+v", m.Preparing)
+	}
+	r.st.SetPreparing(dev.ID, store.Prep{Total: 8, Done: 3, Step: "Patching Netflix", Since: r.now})
+	m := read()
+	if m.Preparing == nil || m.Preparing.Total != 8 || m.Preparing.Done != 3 || m.Preparing.Step != "Patching Netflix" {
+		t.Fatalf("preparing = %+v", m.Preparing)
+	}
+	if len(m.Packages) != 1 || m.Packages[0].ContentID != "1:old" {
+		t.Fatalf("the TV must keep its last complete set while the server prepares: %+v", m.Packages)
+	}
+	r.st.ClearPreparing(dev.ID)
+	if m := read(); m.Preparing != nil {
+		t.Fatal("preparing stayed after it was cleared")
+	}
+}

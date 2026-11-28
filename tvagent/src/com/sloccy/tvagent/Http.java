@@ -23,6 +23,16 @@ final class Http {
     /** One JSON (or text) request. A network failure is thrown; an HTTP error is a Reply with its code. */
     static Reply request(AgentLog log, String method, String url, String token, String body, String contentType,
                          String... headers) throws Exception {
+        return send(log, false, method, url, token, body, contentType, headers);
+    }
+
+    /** A GET that is only written to the log when it fails: for a request repeated every few seconds. */
+    static Reply getJsonQuiet(AgentLog log, String url, String token) throws Exception {
+        return send(log, true, "GET", url, token, null, null);
+    }
+
+    private static Reply send(AgentLog log, boolean quiet, String method, String url, String token, String body, String contentType,
+                              String... headers) throws Exception {
         long t0 = System.currentTimeMillis();
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
@@ -46,7 +56,7 @@ final class Http {
             r.body = in == null ? "" : readAll(in, 4 << 20);
             r.ms = System.currentTimeMillis() - t0;
             String shown = r.ok() ? "" : "  body: " + clip(r.body, 1500);
-            log.line("HTTP " + method + " " + url + " -> " + r.code + " (" + r.ms + " ms, " + r.body.length() + " bytes)" + shown);
+            if (!quiet || !r.ok()) log.line("HTTP " + method + " " + url + " -> " + r.code + " (" + r.ms + " ms, " + r.body.length() + " bytes)" + shown);
             return r;
         } catch (Exception e) {
             log.line("HTTP " + method + " " + url + " FAILED after " + (System.currentTimeMillis() - t0) + " ms: " + e);
