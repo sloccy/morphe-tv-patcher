@@ -38,7 +38,7 @@ import java.util.function.Supplier;
  * arriving) updates the views already on screen, so focus and scroll position are never lost.
  */
 public final class MainActivity extends Activity {
-    private enum Screen { PERMISSION, SERVER, PAIR, HOME, SETTINGS, LOGS, TELEGRAM }
+    private enum Screen { PERMISSION, SERVER, PAIR, HOME, SETTINGS, LOGS, TELEGRAM, ACCESS }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Prefs prefs;
@@ -125,7 +125,8 @@ public final class MainActivity extends Activity {
         switch (screen) {
             case PAIR: showServer(); return;
             case SERVER: showPermission(); return;
-            case TELEGRAM: showSettings(); return;
+            case TELEGRAM:
+            case ACCESS: showSettings(); return;
             case SETTINGS:
             case LOGS: showHome(); return;
             case PERMISSION:
@@ -321,6 +322,62 @@ public final class MainActivity extends Activity {
             text("Background checks: this TV has no setting for it, and does not need one. Checks run on a schedule; "
                     + "if one is ever late the log says so.", 16, Ui.MUTED, false);
         }
+    }
+
+    // ---- every access the app could use ----
+
+    /**
+     * One row for a setting the app can use. Shown as a button only when this TV has a screen for it
+     * (TVs lack many of Android's phone settings pages); otherwise a muted line says so. The label
+     * follows the state, so it is right again when the person comes back from the screen.
+     */
+    private void access(String name, String why, Supplier<Boolean> granted, Intent... screens) {
+        Intent target = null;
+        for (Intent i : screens) {
+            if (canResolve(i)) {
+                target = i;
+                break;
+            }
+        }
+        if (target == null) {
+            text(name + ": this TV has no screen for it. " + why, 16, Ui.MUTED, false);
+            return;
+        }
+        final Intent go = target;
+        row(() -> (granted.get() ? "✓  " : "") + name + (granted.get() ? "" : "  (off)") + "   — " + why,
+                () -> open(go, "This TV has no such screen."));
+    }
+
+    private void showAccess() {
+        screen(Screen.ACCESS, "Permissions and access", "Everything TV Patcher can use. None of it is required, and each only appears if this TV has the screen.");
+        String pkg = getPackageName();
+        Uri me = Uri.parse("package:" + pkg);
+        access("Install apps", "needed to install the updates", () -> DeviceFacts.canInstall(this),
+                new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, me));
+        access("Usage access", "lets it see which app is in front, so that one is not updated while you are in it",
+                () -> DeviceFacts.usageAccess(this), new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, me), new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+        access("Battery optimisation", "lets checks run while the TV rests", this::batteryExempt,
+                new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, me), new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        access("Keep when unused", "stops Android pausing the app if nobody opens it for months",
+                () -> DeviceFacts.hibernationExempt(this), new Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, me));
+        access("Notifications", "the small “waiting for updates” notice", () -> DeviceFacts.notificationsAllowed(this),
+                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg));
+        access("Display over other apps", "lets it show a confirmation on top of whatever is on screen",
+                () -> DeviceFacts.canDrawOverlays(this), new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me));
+        access("Exact alarms", "wakes a resting TV on time for its check", () -> DeviceFacts.canScheduleExactAlarms(this),
+                new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, me));
+        access("Modify system settings", "for a future setting that needs it", () -> DeviceFacts.canWriteSettings(this),
+                new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, me));
+        access("Unrestricted data", "keeps Data Saver from blocking checks in the background", () -> DeviceFacts.backgroundDataAllowed(this),
+                new Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, me));
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            row(() -> "Ask to show notifications", () -> requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1));
+        }
+        access("App info", "Android's own page for this app, where every other switch lives", () -> true,
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me));
+        space(8);
+        button("Back", true, this::showSettings);
+        focusFirst();
     }
 
     // ---- setup wizard ----
@@ -703,6 +760,8 @@ public final class MainActivity extends Activity {
         space(14);
         page.addView(Ui.sectionTitle(this, "Permissions"));
         permissionRows();
+
+        button("All permissions and access…", this::showAccess);
 
         space(14);
         page.addView(Ui.sectionTitle(this, "Server"));

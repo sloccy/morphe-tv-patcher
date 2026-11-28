@@ -73,6 +73,10 @@ final class DeviceFacts {
         boolean usage = usageAccess(c);
         b.append("usage access: ").append(usage).append(usage ? ", app in front: " + foregroundPackage(c) : " (updates wait while anything plays)").append('\n');
         b.append("unused-app hibernation exempt: ").append(hibernationExempt(c)).append('\n');
+        b.append("access: install apps ").append(canInstall(c)).append(", usage ").append(usage)
+                .append(", battery ").append(batteryExempt(c)).append(", notifications ").append(notificationsAllowed(c))
+                .append(", overlay ").append(canDrawOverlays(c)).append(", exact alarms ").append(canScheduleExactAlarms(c))
+                .append(", write settings ").append(canWriteSettings(c)).append(", background data ").append(backgroundDataAllowed(c)).append('\n');
         b.append("kept connected to the server: ").append(prefs.keepAlive()).append(", last answer ")
                 .append(prefs.getLong("keepalive_ok_at", 0) == 0 ? "never" : ((System.currentTimeMillis() - prefs.getLong("keepalive_ok_at", 0)) / 1000) + " s ago")
                 .append(", errors in a row: ").append(prefs.getInt("keepalive_errors", 0)).append('\n');
@@ -177,6 +181,49 @@ final class DeviceFacts {
             return c.getPackageManager().isAutoRevokeWhitelisted();
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    static boolean canDrawOverlays(Context c) {
+        try {
+            return Settings.canDrawOverlays(c);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean canScheduleExactAlarms(Context c) {
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean canWriteSettings(Context c) {
+        try {
+            return Settings.System.canWrite(c);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean notificationsAllowed(Context c) {
+        try {
+            return ((android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Data Saver: false when it would stop this app using the network in the background. */
+    static boolean backgroundDataAllowed(Context c) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            return cm.getRestrictBackgroundStatus() != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED;
+        } catch (Exception e) {
+            return true;
         }
     }
 

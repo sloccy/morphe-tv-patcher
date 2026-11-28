@@ -43,15 +43,18 @@ final class Scheduler {
     }
 
     /**
-     * Arms the backup alarm for one interval from now (replacing the one already armed). It is
-     * inexact on purpose: that needs no permission, and an hourly check does not care about minutes.
+     * Arms the backup alarm for one interval from now (replacing the one already armed). Exact when
+     * the person has allowed exact alarms (it then also wakes a resting TV on time), otherwise inexact,
+     * which needs no permission and is fine for an hourly check.
      */
     static void armAlarm(Context c, Prefs prefs) {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         PendingIntent pi = PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         long every = Math.max(15, prefs.intervalMinutes()) * 60_000L;
-        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + every, pi);
+        long at = SystemClock.elapsedRealtime() + every;
+        if (DeviceFacts.canScheduleExactAlarms(c)) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+        else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
     }
 
     static void cancelAll(Context c) {
