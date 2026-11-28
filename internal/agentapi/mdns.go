@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"syscall"
 
 	"golang.org/x/net/ipv4"
 )
@@ -15,6 +16,9 @@ import (
 // ServiceType is what the TV app looks for on the LAN. Finding the server this way means nobody
 // types an address with a remote; the app still has a field for one when mDNS is blocked.
 const ServiceType = "_tvpatcher._tcp.local"
+
+// soReusePort is SO_REUSEPORT on Linux, which the syscall package does not name.
+const soReusePort = 0xf
 
 const (
 	typeA   = 1
@@ -31,7 +35,20 @@ const (
 // question arrived on, which is the one that TV can reach. Best effort: without it the app is
 // given the address by hand.
 func Advertise(ctx context.Context, port int) error {
-	var lc net.ListenConfig
+	// Share 5353 with whatever else answers mDNS on the host (avahi, for one): without this the bind
+	// fails on most Linux machines.
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1) //nolint:gosec // a file descriptor
+			if serr == nil {
+				serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReusePort, 1) //nolint:gosec // a file descriptor
+			}
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
 	pc, err := lc.ListenPacket(ctx, "udp4", "0.0.0.0:5353")
 	if err != nil {
 		return fmt.Errorf("mdns: %w", err)
