@@ -191,6 +191,7 @@ func TestReportTurnsAWantedBuildIntoAnInstallRecord(t *testing.T) {
 		File: "/x", SHA256: "aa", InstalledPackage: pkg})
 
 	body := map[string]any{"agent_version": 3, "result": "ok", "abis": []string{"armeabi-v7a"}, "sdk": 34,
+		"late_minutes": 95, "standby_bucket": 40, "battery_exempt": false,
 		"packages": []map[string]string{{"package": pkg, "version_name": "3.0.1", "content_id": "1:other"}}}
 	if w := r.do("POST", "/agent/report", tok, body); w.Code != http.StatusOK {
 		t.Fatalf("report: %d %s", w.Code, w.Body)
@@ -205,6 +206,9 @@ func TestReportTurnsAWantedBuildIntoAnInstallRecord(t *testing.T) {
 		t.Fatalf("install = %+v %v", in, ok)
 	}
 	a, _ := r.st.Agent(dev.ID)
+	if a.Report != nil && (a.Report.LateMinutes != 95 || a.Report.StandbyBucket != 40) {
+		t.Fatalf("the TV's lateness and standby bucket were not kept: %+v", a.Report)
+	}
 	if a.Version != 3 || a.Report == nil || a.Report.Result != "ok" {
 		t.Fatalf("agent = %+v", a)
 	}
@@ -249,5 +253,64 @@ func TestSilenceAlertsOnceAndSaysWhenBack(t *testing.T) {
 	r.do("GET", "/agent/manifest", tok, nil)
 	if len(said) != 2 || !strings.Contains(said[1], "checking in again") {
 		t.Fatalf("messages = %q", said)
+	}
+}
+
+func TestADismissedPairingIsGoneAndARetryReplacesTheEarlierOne(t *testing.T) {
+	r := newRig(t)
+	ask := func() (id string) {
+		w := r.do("POST", "/agent/enroll", "", enrollIn{Name: "Den"})
+		var e struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &e)
+		return e.ID
+	}
+	first := ask()
+	second := ask() // the same TV tries again
+	if n := len(r.st.Enrollments(r.now)); n != 1 {
+		t.Fatalf("%d pairings are waiting, want 1 (a retry replaces the earlier request)", n)
+	}
+	if err := r.st.DismissEnrollment(first); err == nil {
+		t.Fatal("the replaced request should already be gone")
+	}
+	if err := r.st.DismissEnrollment(second); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.st.Enrollments(r.now)); n != 0 {
+		t.Fatalf("%d pairings are waiting after dismissing", n)
+	}
+	// the TV that asked is told it is gone
+	if w := r.do("GET", "/agent/enroll/"+second, "", nil, "X-Enroll-Secret", "x"); w.Code != http.StatusNotFound {
+		t.Fatalf("polling a dismissed pairing gave %d", w.Code)
+	}
+}
+
+func TestTheDownloadPageAndFileWorkInAPlainBrowser(t *testing.T) {
+	r := newRig(t)
+	apk := filepath.Join(t.TempDir(), "agent.apk")
+	if err := os.WriteFile(apk, []byte("apk bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.AgentAPK = apk
+	for _, path := range []string{"/d", "/d/"} {
+		w := r.do("GET", path, "", nil)
+		body := w.Body.String()
+		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") ||
+			strings.Contains(body, "<script") || !strings.Contains(body, `href="/d/tv-patcher.apk"`) {
+			t.Fatalf("GET %s: %d %q", path, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		w := r.do(method, "/d/tv-patcher.apk", "", nil)
+		h := w.Header()
+		if w.Code != http.StatusOK || h.Get("Content-Type") != "application/vnd.android.package-archive" ||
+			!strings.Contains(h.Get("Content-Disposition"), `attachment; filename="tv-patcher.apk"`) || h.Get("Content-Length") != "9" ||
+			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Location") != "" {
+			t.Fatalf("%s the file: %d %v", method, w.Code, h)
+		}
+	}
+	if w := r.do("GET", "/d/other", "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("an unknown path under /d gave %d", w.Code)
 	}
 }

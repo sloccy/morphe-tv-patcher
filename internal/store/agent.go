@@ -47,6 +47,12 @@ type AgentReport struct {
 	Model    string         `json:"model,omitempty"`
 	Android  string         `json:"android,omitempty"`
 	LogAt    string         `json:"log_at,omitempty"` // when the stored log was uploaded
+	// LateMinutes is how far behind its schedule the TV's checks ran at the last scheduled check
+	// (0 = on time); StandbyBucket is Android's rank for the app (10 active, 20 working set,
+	// 30 frequent, 40 rare, 45 restricted), which is what defers background work.
+	LateMinutes   int  `json:"late_minutes,omitempty"`
+	StandbyBucket int  `json:"standby_bucket,omitempty"`
+	BatteryExempt bool `json:"battery_exempt,omitempty"`
 }
 
 // AgentPending is an install the TV cannot do by itself.
@@ -105,6 +111,9 @@ type agentFile struct {
 
 // enrollTTL is how long an unapproved enrollment is kept.
 const enrollTTL = 15 * time.Minute
+
+// EnrollTTL is how long a pairing waits to be approved, for the page to say so.
+const EnrollTTL = enrollTTL
 
 // maxEnrollments bounds what an unauthenticated caller can make the server remember.
 const maxEnrollments = 20
@@ -300,6 +309,12 @@ func (s *Store) NewEnrollment(name, model, host string, abis []string, sdk int, 
 	if len(s.enrollments) >= maxEnrollments {
 		return Enrollment{}, "", errors.New("too many pairings waiting; try again in a few minutes")
 	}
+	// a TV that tries again replaces its earlier request instead of piling up beside it
+	for id, old := range s.enrollments {
+		if old.token == "" && old.Host == host && old.Name == name {
+			delete(s.enrollments, id)
+		}
+	}
 	e := &Enrollment{ID: randomHex(8), Code: sixDigits(), Name: name, Model: truncate(model, 80), Host: host,
 		ABIs: slices.Clone(abis), SDK: sdk, CreatedAt: now, secret: randomHex(16)}
 	s.enrollments[e.ID] = e
@@ -311,6 +326,17 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// DismissEnrollment forgets a waiting pairing, so the TV that asked is told it is gone.
+func (s *Store) DismissEnrollment(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.enrollments[id]; !ok {
+		return errors.New("no such pairing (it may have expired already)")
+	}
+	delete(s.enrollments, id)
+	return nil
 }
 
 // Enrollments lists the pairings waiting for approval, oldest first.

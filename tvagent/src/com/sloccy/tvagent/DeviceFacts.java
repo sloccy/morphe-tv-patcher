@@ -96,6 +96,21 @@ final class DeviceFacts {
         }
     }
 
+    /** The app's standby bucket: 10 active, 20 working set, 30 frequent, 40 rare, 45 restricted. 0 = unknown. */
+    static int standbyBucket(Context c) {
+        try {
+            UsageStatsManager u = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
+            return u == null ? 0 : u.getAppStandbyBucket();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    static boolean batteryExempt(Context c) {
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName());
+    }
+
     static boolean canInstall(Context c) {
         return c.getPackageManager().canRequestPackageInstalls();
     }

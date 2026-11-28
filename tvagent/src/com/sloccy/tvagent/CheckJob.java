@@ -27,6 +27,7 @@ public final class CheckJob extends JobService {
             } else if (ok || prefs.getInt("server_fails", 0) == 0) {
                 prefs.putInt("retries", 0);
             }
+            Scheduler.armAlarm(this, prefs);
             jobFinished(p, false);
         }, "check").start();
         return true;

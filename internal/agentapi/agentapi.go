@@ -57,6 +57,9 @@ type agentFileInfo struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /agent.apk", s.serveAgentAPK)
+	mux.HandleFunc("GET /d", s.downloadPage)
+	mux.HandleFunc("GET /d/", s.downloadPage)
+	mux.HandleFunc("GET /d/tv-patcher.apk", s.serveAgentAPK)
 	mux.HandleFunc("GET /agent/ping", s.ping)
 	mux.HandleFunc("POST /agent/enroll", s.enroll)
 	mux.HandleFunc("GET /agent/enroll/{id}", s.collect)
@@ -235,12 +238,11 @@ func FileSHA(path string) (sha string, size int64, err error) {
 }
 
 func (s *Server) serveAgentAPK(w http.ResponseWriter, r *http.Request) {
-	info, err := s.agentFile()
-	if err != nil {
-		fail(w, http.StatusNotFound, err.Error())
+	if s.AgentAPK == "" {
+		fail(w, http.StatusNotFound, "no agent app is built into this image")
 		return
 	}
-	serveFile(w, r, info.path, "tv-patcher.apk")
+	serveFile(w, r, s.AgentAPK, "tv-patcher.apk")
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request, path, name string) {
@@ -257,6 +259,8 @@ func serveFile(w http.ResponseWriter, r *http.Request, path, name string) {
 	}
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, name, st.ModTime(), f) // handles Range, so a dropped download resumes
 }
 
@@ -347,8 +351,11 @@ type ReportIn struct {
 		VersionName string `json:"version_name"`
 		ContentID   string `json:"content_id"`
 	} `json:"packages"`
-	Items   []store.AgentItem    `json:"items"`
-	Pending []store.AgentPending `json:"pending"`
+	Items         []store.AgentItem    `json:"items"`
+	Pending       []store.AgentPending `json:"pending"`
+	LateMinutes   int                  `json:"late_minutes"`
+	StandbyBucket int                  `json:"standby_bucket"`
+	BatteryExempt bool                 `json:"battery_exempt"`
 	// SentLog says the TV has sent its debug log, so the request for one is done.
 	SentLog bool `json:"sent_log"`
 }
@@ -389,7 +396,8 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, a store.Agent) {
 			x.SendLog = false
 		}
 		x.Report = &store.AgentReport{At: now, Result: truncate(in.Result, 500), Pending: in.Pending, Items: in.Items,
-			Settings: in.Settings, Model: truncate(in.Model, 80), Android: truncate(in.Android, 40), LogAt: logAt(x.Report)}
+			Settings: in.Settings, Model: truncate(in.Model, 80), Android: truncate(in.Android, 40), LogAt: logAt(x.Report),
+			LateMinutes: in.LateMinutes, StandbyBucket: in.StandbyBucket, BatteryExempt: in.BatteryExempt}
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -1,9 +1,13 @@
 package com.sloccy.tvagent;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.os.SystemClock;
 
 /** Keeps the periodic check scheduled, and starts one-off checks. */
 final class Scheduler {
@@ -18,6 +22,7 @@ final class Scheduler {
         if (!prefs.paired()) return;
         JobScheduler js = (JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         long every = Math.max(15, prefs.intervalMinutes()) * 60_000L;
+        armAlarm(c, prefs);
         JobInfo cur = js.getPendingJob(PERIODIC);
         if (cur != null && cur.isPeriodic() && cur.getIntervalMillis() == every) return;
         js.schedule(new JobInfo.Builder(PERIODIC, new ComponentName(c, CheckJob.class))
@@ -37,7 +42,23 @@ final class Scheduler {
         js.schedule(b.build());
     }
 
+    /**
+     * Arms the backup alarm for one interval from now (replacing the one already armed). It is
+     * inexact on purpose: that needs no permission, and an hourly check does not care about minutes.
+     */
+    static void armAlarm(Context c, Prefs prefs) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        long every = Math.max(15, prefs.intervalMinutes()) * 60_000L;
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + every, pi);
+    }
+
     static void cancelAll(Context c) {
         ((JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE)).cancelAll();
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            am.cancel(PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        }
     }
 }

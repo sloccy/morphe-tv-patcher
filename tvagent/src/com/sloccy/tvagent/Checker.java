@@ -98,7 +98,9 @@ final class Checker {
 
     private boolean check(String why) {
         log.begin(why, DeviceFacts.header(ctx, prefs));
-        prefs.putLong("last_check_at", System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        prefs.putLong("last_check_at", now);
+        if (!why.startsWith("manual") && !why.startsWith("confirm")) noteLateness(now);
         try {
             if (!prefs.paired()) {
                 log.line("not paired with a server: nothing to do");
@@ -148,6 +150,7 @@ final class Checker {
                     problems.add(new Problem("app:" + pkg, e.optString("name", pkg) + ": " + ex, true));
                 }
             }
+            oldHelper();
             prefs.putLong("last_run_seq", runSeq);
             prefs.put("items_json", items.toString());
             prefs.put("pending_json", pending.toString());
@@ -164,6 +167,25 @@ final class Checker {
             finish(false);
             return false;
         }
+    }
+
+    /**
+     * A scheduled check should come about once per interval. When the system defers them (an app
+     * nobody opens is filed under "rare"), the gap shows here, in the log and on the page.
+     */
+    private void noteLateness(long now) {
+        long last = prefs.getLong("last_scheduled_at", 0);
+        prefs.putLong("last_scheduled_at", now);
+        if (last == 0) {
+            prefs.putInt("late_minutes", 0);
+            return;
+        }
+        long gap = (now - last) / 60000;
+        long late = Math.max(0, gap - prefs.intervalMinutes());
+        // a few minutes of slack is normal for an inexact schedule
+        prefs.putInt("late_minutes", late > 10 ? (int) Math.min(late, 100000) : 0);
+        log.line("minutes since the last scheduled check: " + gap + " (interval " + prefs.intervalMinutes() + ")"
+                + (late > 10 ? "  LATE by " + late : ""));
     }
 
     private boolean failed(String key, String why) {
@@ -200,6 +222,38 @@ final class Checker {
         String name = m.optString("name");
         if (!name.isEmpty()) prefs.put("name", name);
         Scheduler.schedule(ctx, prefs);
+    }
+
+    // ---- the boot helper this app replaces ----
+
+    private static final String OLD_HELPER = "com.sloccy.bootadb";
+
+    /**
+     * The earlier way of updating needed a small helper app on the TV. Nothing needs it now. When
+     * the person presses Confirm, Android's own uninstall dialog is shown; otherwise it is only
+     * listed (and never sent to Telegram: it is optional).
+     */
+    private void oldHelper() {
+        try {
+            pm.getPackageInfo(OLD_HELPER, 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            return;
+        }
+        String why = "Optional: remove the old “TV settings helper” app. TV Patcher replaces it, and nothing needs it any more.";
+        if (launcher == null) {
+            try {
+                pending.put(new JSONObject().put("package", OLD_HELPER).put("installed_package", OLD_HELPER).put("name", "Old helper")
+                        .put("kind", "helper").put("reason", why));
+            } catch (Exception ignored) { /* string keys cannot fail */ }
+            return;
+        }
+        try {
+            step("Removing the old helper");
+            Installer.Result u = Installer.uninstall(ctx, OLD_HELPER, launcher, log);
+            log.line("old helper uninstall result: " + u);
+        } catch (Exception e) {
+            log.error("removing the old helper", e);
+        }
     }
 
     // ---- one app ----
@@ -444,6 +498,8 @@ final class Checker {
                     .put("name", DeviceFacts.name(ctx)).put("model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
                     .put("android", android.os.Build.VERSION.RELEASE).put("sdk", android.os.Build.VERSION.SDK_INT)
                     .put("abis", new JSONArray(android.os.Build.SUPPORTED_ABIS)).put("result", result).put("settings", settings)
+                    .put("late_minutes", prefs.getInt("late_minutes", 0)).put("standby_bucket", DeviceFacts.standbyBucket(ctx))
+                    .put("battery_exempt", DeviceFacts.batteryExempt(ctx))
                     .put("packages", pk).put("items", slimItems()).put("pending", slimPending()).put("sent_log", sentLog);
             Http.Reply r = Http.postJson(log, prefs.server() + "/agent/report", prefs.token(), body.toString());
             if (!r.ok()) log.line("the server did not take the report: " + r.code);

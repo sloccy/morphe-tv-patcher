@@ -381,7 +381,8 @@ function agentLine(dev) {
   const wanted = Object.keys(dev.wanted || {}).length;
   return h("div", { class: "reachline" + (bad ? " bad" : "") },
     "TV app " + (a.version ? "v" + a.version + " " : "") + seen + (r.result ? " · " + (bad ? r.result : "all good") : "") +
-    (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : ""),
+    (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : "") +
+    (r.late_minutes ? " · checks are running " + Math.round(r.late_minutes / 60 * 10) / 10 + " h late (Android is deferring them" + (r.standby_bucket >= 40 ? ": the app is in its “rare” standby bucket" : "") + ")" : ""),
     (r.pending || []).length ? h("ul", {}, r.pending.map(p => h("li", { class: "warn" }, p.reason + " (open TV Patcher on the TV and press Confirm)"))) : null);
 }
 
@@ -418,9 +419,14 @@ function waitingSection() {
         h("select", { id: dev, "aria-label": "Which device", onchange: ev => { fields[dev] = ev.target.value; } },
           h("option", { value: "" }, "New device (" + (e.name || e.host) + ")"),
           (server.devices || []).map(d => h("option", { value: d.id, selected: fields[dev] === d.id }, d.name))),
-        h("button", { class: "primary", id: "approve-" + e.id, disabled: busy.has("approve-" + e.id), onclick: () => doApprove(e) }, "Approve"));
+        h("button", { class: "primary", id: "approve-" + e.id, disabled: busy.has("approve-" + e.id), onclick: () => doApprove(e) }, "Approve"),
+        h("button", { id: "dismiss-" + e.id, disabled: busy.has("dismiss-" + e.id), title: "Forget this request. The TV can ask again.", onclick: () => doDismiss(e) }, "Dismiss"),
+        h("span", { class: "sub" }, "expires " + when(new Date(new Date(e.created_at).getTime() + (server.enroll_ttl_minutes || 15) * 60000).toISOString())));
     }),
     msgLine("waiting"));
+}
+async function doDismiss(e) {
+  await act({ key: "dismiss-" + e.id, scope: "waiting", run: () => api("DELETE", "/api/enrollments/" + encodeURIComponent(e.id)), ok: "Dismissed." });
 }
 async function doApprove(e) {
   const code = (fields["ec-" + e.id] || "").replace(/\D/g, "");
@@ -850,7 +856,7 @@ function devicesSection() {
     devs.length ? devs.map(deviceCard) : h("div", { class: "card empty" }, "No devices yet. Add one below."),
     h("div", { class: "card" },
       h("strong", {}, "Add a device"),
-      h("div", { class: "sub" }, "Easiest: install TV Patcher on the TV (open http://<this server>/agent.apk in the Downloader app) and open it; the TV appears under “Waiting TVs” above. Or add one by its IP address for the older way, over Wireless debugging."),
+      h("div", { class: "sub" }, "Easiest: in the TV's web browser open tv.sloccy.com/d (or http://" + location.host + "/d), install TV Patcher and open it; the TV appears under “Waiting TVs” above. Or add one by its IP address for the older way, over Wireless debugging."),
       h("div", { class: "row gap-top" },
         textField("newname", "Device name", "Name (Living room)", { maxlength: 60 }),
         textField("newhost", "IP address", "IP address (10.0.0.6)", { maxlength: 253 }),

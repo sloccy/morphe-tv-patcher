@@ -53,6 +53,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- the backup wake-up: an alarm that may fire while the TV is idle -->
+        <receiver
+            android:name=".AlarmReceiver"
+            android:exported="false" />
+
         <!-- the system calls this back with the result of an install or an uninstall -->
         <receiver
             android:name=".ResultReceiver"

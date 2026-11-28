@@ -99,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/run", s.run)
 	mux.HandleFunc("POST /api/notify/test", s.notifyTest)
 	mux.HandleFunc("POST /api/enrollments/{id}/approve", s.approveEnrollment)
+	mux.HandleFunc("DELETE /api/enrollments/{id}", s.dismissEnrollment)
 	mux.HandleFunc("DELETE /api/devices/{id}/agent", s.revokeAgent)
 	mux.HandleFunc("POST /api/devices/{id}/agent/sendlog", s.agentSendLog)
 	mux.HandleFunc("GET /api/devices/{id}/agent/log", s.agentLog)
@@ -109,6 +110,8 @@ func (s *Server) Handler() http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/agent/", s.Agent)
 	root.Handle("GET /agent.apk", s.Agent)
+	root.Handle("GET /d", s.Agent) // the short download page and its file: no Lantern, no page guards
+	root.Handle("GET /d/", s.Agent)
 	root.Handle("/", guarded)
 	return root
 }
@@ -412,6 +415,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	out["devices"] = devs
 	out["enrollments"] = s.Store.Enrollments(time.Now())
+	out["enroll_ttl_minutes"] = int(store.EnrollTTL / time.Minute)
 	setRows := make([]setRow, 0, len(settings.Sets))
 	for _, set := range settings.Sets {
 		row := setRow{AppSet: set, Devices: []string{}}
@@ -1050,4 +1054,12 @@ func (s *Server) agentLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, text)
+}
+
+func (s *Server) dismissEnrollment(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DismissEnrollment(r.PathValue("id")); err != nil {
+		fail(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

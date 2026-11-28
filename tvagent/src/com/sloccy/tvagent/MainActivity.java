@@ -1,7 +1,6 @@
 package com.sloccy.tvagent;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -29,19 +28,16 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The screens on the TV, built from plain views and driven with the D-pad: a setup wizard
- * (permission, server, pairing), then the status page, settings and logs. Nothing is hard-coded:
- * the server is found on the LAN or typed in, and every setting can be changed here.
+ * (permission, server, pairing), then the status page, settings and logs.
+ *
+ * A screen is built once. Anything that changes while it is showing (a check running, a result
+ * arriving) updates the views already on screen, so focus and scroll position are never lost.
  */
 public final class MainActivity extends Activity {
-    private static final int BG = Color.parseColor("#12161C");
-    private static final int FG = Color.parseColor("#E8EAED");
-    private static final int MUTED = Color.parseColor("#9AA0A6");
-    private static final int BAD = Color.parseColor("#F28B82");
-    private static final int GOOD = Color.parseColor("#81C995");
-
     private enum Screen { PERMISSION, SERVER, PAIR, HOME, SETTINGS, LOGS, TELEGRAM }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -55,7 +51,22 @@ public final class MainActivity extends Activity {
     private EditText serverField;
     private TextView serverResult;
     private boolean pairing;
-    private TextView homeStatus;
+
+    // what the home screen keeps hold of, so a refresh can change it in place
+    private TextView homeMain;
+    private TextView homeSub;
+    private TextView homeNext;
+    private LinearLayout homeApps;
+    private LinearLayout homePending;
+    private TextView homePendingText;
+    private Button homeConfirm;
+    private String homeSig = "";
+    private String appsSig = "";
+
+    // settings and permission rows whose labels follow the state
+    private final List<Runnable> labels = new ArrayList<>();
+    private boolean confirmUnpair;
+
     private final Installer.Launcher launcher = intent -> ui.post(() -> {
         try {
             startActivity(intent);
@@ -64,10 +75,10 @@ public final class MainActivity extends Activity {
         }
     });
 
-    private final Runnable refresh = new Runnable() {
+    private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (screen == Screen.HOME) showHome();
-            ui.postDelayed(this, 2000);
+            if (screen == Screen.HOME && homeMain != null) refreshHome(false);
+            ui.postDelayed(this, 1000);
         }
     };
 
@@ -89,15 +100,14 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (screen == Screen.PERMISSION) showPermission();
-        if (screen == Screen.SETTINGS) showSettings();
-        ui.postDelayed(refresh, 2000);
+        refreshLabels(); // a permission may have been granted on the screen we just came back from
+        ui.postDelayed(tick, 1000);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        ui.removeCallbacks(refresh);
+        ui.removeCallbacks(tick);
     }
 
     @Override
@@ -110,49 +120,61 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation") // the TV remote's Back; the new callback needs Android 13
     @Override
     public void onBackPressed() {
-        if (screen == Screen.HOME || !prefs.paired()) {
-            if (screen == Screen.PAIR) {
-                pairing = false;
-                showServer();
-                return;
-            }
-            if (screen == Screen.SERVER) {
-                showPermission();
-                return;
-            }
-            super.onBackPressed();
-            return;
-        }
         pairing = false;
-        if (screen == Screen.TELEGRAM) showSettings();
-        else showHome();
+        switch (screen) {
+            case PAIR: showServer(); return;
+            case SERVER: showPermission(); return;
+            case TELEGRAM: showSettings(); return;
+            case SETTINGS:
+            case LOGS: showHome(); return;
+            case PERMISSION:
+                if (prefs.paired()) {
+                    showHome();
+                    return;
+                }
+                break;
+            default: break;
+        }
+        super.onBackPressed();
     }
 
     // ---- building blocks ----
 
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+    private int dp(int v) { return Ui.dp(this, v); }
 
+    /** Starts a screen: the dark background, a centred column, and a title block. */
     private void screen(Screen s, String title, String subtitle) {
         screen = s;
+        labels.clear();
+        homeMain = null;
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
+        sv.setBackgroundColor(Ui.BG);
         sv.setFillViewport(true);
-        page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(64), dp(40), dp(64), dp(40));
-        sv.addView(page, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout outer = new LinearLayout(this);
+        outer.setGravity(Gravity.CENTER_HORIZONTAL);
+        page = Ui.column(this);
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(96), dp(1180));
+        page.setPadding(0, dp(36), 0, dp(40));
+        outer.addView(page, new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sv.addView(outer, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(sv);
-        text(title, 34, FG, true);
-        if (subtitle != null) text(subtitle, 20, MUTED, false);
-        space(16);
+
+        LinearLayout head = Ui.row(this);
+        TextView mark = Ui.text(this, "↑", 30, Color.WHITE, true);
+        mark.setGravity(Gravity.CENTER);
+        mark.setBackground(Ui.rect(this, Ui.ACCENT, 14, 0, 0));
+        head.addView(mark, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout titles = Ui.column(this);
+        titles.setPadding(dp(20), 0, 0, 0);
+        titles.addView(Ui.text(this, title, 32, Ui.FG, true));
+        if (subtitle != null && !subtitle.isEmpty()) titles.addView(Ui.text(this, subtitle, 18, Ui.MUTED, false));
+        head.addView(titles);
+        page.addView(head);
+        space(24);
     }
 
     private TextView text(String s, int sp, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView t = Ui.text(this, s, sp, color, bold);
         t.setPadding(0, dp(4), 0, dp(4));
         page.addView(t);
         return t;
@@ -163,29 +185,42 @@ public final class MainActivity extends Activity {
         page.addView(v, new LinearLayout.LayoutParams(1, dp(dp)));
     }
 
-    private Button button(String label, Runnable r) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(22);
-        b.setAllCaps(false);
-        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        b.setOnClickListener(v -> r.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        page.addView(b, lp);
+    private Button button(String label, Runnable r) { return button(label, false, r); }
+
+    private Button button(String label, boolean primary, Runnable r) {
+        Button b = Ui.button(this, label, primary, r);
+        page.addView(b, Ui.gap(this, 10));
         return b;
     }
 
-    private EditText field(String hint, String value, boolean number) {
+    /** A settings button whose label is recomputed from the state after it is pressed. */
+    private Button row(Supplier<String> label, Runnable onClick) {
+        final Button b = Ui.button(this, label.get(), false, () -> {});
+        b.setOnClickListener(v -> {
+            onClick.run();
+            refreshLabels();
+        });
+        labels.add(() -> b.setText(label.get()));
+        page.addView(b, Ui.gap(this, 10));
+        return b;
+    }
+
+    private void refreshLabels() {
+        for (Runnable r : labels) r.run();
+    }
+
+    private EditText field(String hint, String value) {
         EditText e = new EditText(this);
         e.setHint(hint);
         e.setText(value);
         e.setTextSize(22);
-        e.setTextColor(FG);
-        e.setHintTextColor(MUTED);
+        e.setTextColor(Ui.FG);
+        e.setHintTextColor(Ui.MUTED);
         e.setSingleLine(true);
-        e.setInputType(number ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        page.addView(e, new LinearLayout.LayoutParams(dp(640), ViewGroup.LayoutParams.WRAP_CONTENT));
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        e.setBackground(Ui.rect(this, Ui.SURFACE_HI, 12, 0, 0));
+        e.setPadding(dp(20), dp(14), dp(20), dp(14));
+        page.addView(e, Ui.gap(this, 6));
         return e;
     }
 
@@ -201,27 +236,23 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // ---- setup wizard ----
+    private static String when(long ms) {
+        return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(ms));
+    }
 
-    private void showPermission() {
-        screen(Screen.PERMISSION, "Set up TV Patcher (1 of 3)", "Two permissions, so it can keep your apps updated by itself.");
-        boolean can = DeviceFacts.canInstall(this);
-        text(can ? "✓ Allowed to install apps" : "Not allowed to install apps yet", 22, can ? GOOD : BAD, true);
-        text("Android asks once. In the next screen switch “Allow from this source” on, then press Back.", 20, MUTED, false);
-        button("Open the install permission", () -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-            } catch (ActivityNotFoundException e) {
-                toast("This TV has no such screen. Look in Settings → Apps → Special app access → Install unknown apps.");
-            }
-        });
-        space(12);
-        boolean ignoring = batteryExempt();
-        text(ignoring ? "✓ Allowed to check in the background" : "Background checks may be delayed while the TV is off", 22, ignoring ? GOOD : MUTED, true);
-        button("Allow background checks", this::askBatteryExemption);
-        space(12);
-        button("Next", this::showServer);
-        focusFirst();
+    // ---- permissions ----
+
+    private Intent installIntent() {
+        return new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+    }
+
+    private Intent batteryIntent() {
+        return new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
+    }
+
+    /** Most TVs (Google TV included) have no screen for this, and a button that goes nowhere is worse than none. */
+    private boolean batteryDialogExists() {
+        return batteryIntent().resolveActivity(getPackageManager()) != null;
     }
 
     private boolean batteryExempt() {
@@ -229,37 +260,64 @@ public final class MainActivity extends Activity {
         return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
     }
 
-    private void askBatteryExemption() {
+    private void openInstallSetting() {
         try {
-            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+            startActivity(installIntent());
         } catch (Exception e) {
-            try {
-                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-            } catch (Exception e2) {
-                toast("This TV has no such setting; checks may wait until the TV is on.");
-                log.line("battery optimisation screen not available: " + e2);
-            }
+            toast("This TV has no such screen. Look in Settings → Apps → Special app access → Install unknown apps.");
         }
     }
 
+    private void askBattery() {
+        try {
+            startActivity(batteryIntent());
+        } catch (Exception e) {
+            toast("This TV has no such setting.");
+            log.line("battery optimisation screen not available: " + e);
+        }
+    }
+
+    /** The two permission rows, shared by the wizard and the settings. */
+    private void permissionRows() {
+        row(() -> DeviceFacts.canInstall(this) ? "✓  Installing apps is allowed" : "Allow installing apps  (not allowed yet)", this::openInstallSetting);
+        if (batteryDialogExists()) {
+            row(() -> batteryExempt() ? "✓  Background checks are allowed" : "Allow background checks  (they may be delayed while the TV is off)", this::askBattery);
+        } else {
+            text("Background checks: this TV has no setting for it, and does not need one. Checks run on a schedule; "
+                    + "if one is ever late the log says so.", 16, Ui.MUTED, false);
+        }
+    }
+
+    // ---- setup wizard ----
+
+    private void showPermission() {
+        screen(Screen.PERMISSION, "Set up TV Patcher", "Step 1 of 3 · Allow it to install apps");
+        text("TV Patcher installs the updated apps itself. Android asks you to allow that once: choose the button, switch "
+                + "“Allow from this source” on, then press Back.", 20, Ui.FG, false);
+        space(8);
+        permissionRows();
+        space(8);
+        button("Next", true, this::showServer);
+        focusFirst();
+    }
+
     private void showServer() {
-        screen(Screen.SERVER, "Set up TV Patcher (2 of 3)", "Which server keeps your apps up to date?");
-        text("Looking for the server on your network…", 20, MUTED, false);
-        serverList = new LinearLayout(this);
-        serverList.setOrientation(LinearLayout.VERTICAL);
+        screen(Screen.SERVER, "Set up TV Patcher", "Step 2 of 3 · Which server?");
+        text("Looking for TV Patcher on your network…", 18, Ui.MUTED, false);
+        serverList = Ui.column(this);
         page.addView(serverList);
         renderServers();
         startDiscovery();
         space(12);
-        text("Or type its address (the page's address, for example http://192.168.1.20:8093):", 20, MUTED, false);
-        serverField = field("http://192.168.1.20:8093", prefs.server(), false);
-        serverResult = text("", 20, MUTED, false);
+        text("Or type its address, for example http://192.168.1.20:8093", 18, Ui.MUTED, false);
+        serverField = field("http://192.168.1.20:8093", prefs.server());
+        serverResult = text("", 18, Ui.MUTED, false);
         button("Test connection", () -> test(serverField.getText().toString()));
-        button("Next: pair this TV", () -> {
+        button("Next: pair this TV", true, () -> {
             String u = normalize(serverField.getText().toString());
             if (u.isEmpty()) {
                 serverResult.setText("Choose or type the server's address first.");
-                serverResult.setTextColor(BAD);
+                serverResult.setTextColor(Ui.BAD);
                 return;
             }
             prefs.put("server", u);
@@ -274,16 +332,10 @@ public final class MainActivity extends Activity {
         if (serverList == null) return;
         serverList.removeAllViews();
         for (String s : servers) {
-            Button b = new Button(this);
-            b.setText("Found: " + s);
-            b.setTextSize(22);
-            b.setAllCaps(false);
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(v -> {
+            serverList.addView(Ui.button(this, "Found  " + s, true, () -> {
                 serverField.setText(s);
                 test(s);
-            });
-            serverList.addView(b);
+            }), Ui.gap(this, 10));
         }
     }
 
@@ -316,7 +368,7 @@ public final class MainActivity extends Activity {
 
     private void test(String raw) {
         final String url = normalize(raw);
-        serverResult.setTextColor(MUTED);
+        serverResult.setTextColor(Ui.MUTED);
         serverResult.setText("Testing " + url + " …");
         new Thread(() -> {
             String msg;
@@ -326,14 +378,14 @@ public final class MainActivity extends Activity {
                 JSONObject j = r.ok() ? new JSONObject(r.body) : null;
                 if (j != null && "tv-patcher".equals(j.optString("service"))) {
                     msg = "✓ Reached TV Patcher " + j.optString("version");
-                    color = GOOD;
+                    color = Ui.GOOD;
                 } else {
                     msg = "Something answered (HTTP " + r.code + ") but it is not TV Patcher: " + Http.clip(r.body, 120);
-                    color = BAD;
+                    color = Ui.BAD;
                 }
             } catch (Exception e) {
-                msg = "Could not connect to " + url + ": " + e + ". Check the address, the port, and that the TV and the server are on the same network.";
-                color = BAD;
+                msg = "Could not connect to " + url + ": " + e + ". Check the address and the port, and that the TV and the server are on the same network.";
+                color = Ui.BAD;
             }
             final String m = msg;
             final int c = color;
@@ -347,11 +399,20 @@ public final class MainActivity extends Activity {
     }
 
     private void showPair() {
-        screen(Screen.PAIR, "Set up TV Patcher (3 of 3)", "Pair this TV with " + prefs.server());
-        text("What should this TV be called?", 20, MUTED, false);
-        final EditText name = field("Living room", prefs.get("name").isEmpty() ? DeviceFacts.name(this) : prefs.get("name"), false);
-        final TextView status = text("", 22, FG, false);
-        button("Start pairing", () -> startPairing(name.getText().toString().trim(), status));
+        screen(Screen.PAIR, "Set up TV Patcher", "Step 3 of 3 · Pair this TV with " + prefs.server());
+        text("What should this TV be called?", 18, Ui.MUTED, false);
+        final EditText name = field("Living room", prefs.get("name").isEmpty() ? DeviceFacts.name(this) : prefs.get("name"));
+        space(8);
+        final LinearLayout codeCard = Ui.card(this);
+        codeCard.setVisibility(View.GONE);
+        final TextView code = Ui.text(this, "", 56, Ui.FG, true);
+        code.setLetterSpacing(0.15f);
+        codeCard.addView(code);
+        final TextView hint = Ui.text(this, "", 20, Ui.MUTED, false);
+        codeCard.addView(hint);
+        page.addView(codeCard, Ui.gap(this, 4));
+        final TextView status = text("", 20, Ui.MUTED, false);
+        button("Start pairing", true, () -> startPairing(name.getText().toString().trim(), status, codeCard, code, hint));
         button("Back", () -> {
             pairing = false;
             showServer();
@@ -359,10 +420,10 @@ public final class MainActivity extends Activity {
         focusFirst();
     }
 
-    private void startPairing(final String name, final TextView status) {
+    private void startPairing(final String name, final TextView status, final View codeCard, final TextView code, final TextView hint) {
         if (pairing) return;
         pairing = true;
-        status.setTextColor(MUTED);
+        status.setTextColor(Ui.MUTED);
         status.setText("Asking the server…");
         new Thread(() -> {
             try {
@@ -374,18 +435,18 @@ public final class MainActivity extends Activity {
                 final String id = j.getString("id");
                 final String secret = j.getString("secret");
                 log.hide(secret);
-                final String code = j.getString("code");
+                final String digits = j.getString("code");
                 ui.post(() -> {
-                    status.setTextColor(FG);
-                    status.setText("Your code:  " + code.substring(0, 3) + " " + code.substring(3)
-                            + "\n\nOn the TV Patcher page, find “Waiting TVs”, type this code and press Approve. This screen finishes by itself.");
-                    status.setTextSize(30);
+                    status.setText("");
+                    codeCard.setVisibility(View.VISIBLE);
+                    code.setText(digits.substring(0, 3) + " " + digits.substring(3));
+                    hint.setText("On the TV Patcher page, find “Waiting TVs”, type this code and press Approve. This screen finishes by itself.");
                 });
                 long until = System.currentTimeMillis() + 15 * 60_000L;
                 while (pairing && System.currentTimeMillis() < until) {
                     Thread.sleep(3000);
                     Http.Reply p = Http.getJson(log, prefs.server() + "/agent/enroll/" + id, null, "X-Enroll-Secret", secret);
-                    if (p.code == 404) throw new Exception("the pairing expired: start it again");
+                    if (p.code == 404) throw new Exception("the request expired or was dismissed on the page: start it again");
                     if (!p.ok()) continue;
                     JSONObject pj = new JSONObject(p.body);
                     if ("approved".equals(pj.optString("state"))) {
@@ -411,8 +472,8 @@ public final class MainActivity extends Activity {
             } catch (final Exception e) {
                 log.error("pairing", e);
                 ui.post(() -> {
-                    status.setTextColor(BAD);
-                    status.setTextSize(22);
+                    codeCard.setVisibility(View.GONE);
+                    status.setTextColor(Ui.BAD);
                     status.setText("Pairing failed: " + e.getMessage());
                 });
             } finally {
@@ -424,47 +485,118 @@ public final class MainActivity extends Activity {
     // ---- home ----
 
     private void showHome() {
-        boolean again = screen == Screen.HOME && page != null && homeStatus != null;
         screen(Screen.HOME, "TV Patcher", prefs.get("name") + "  ·  " + prefs.server());
-        if (Checker.running()) {
-            homeStatus = text("Working: " + Checker.step(), 22, FG, true);
-        } else {
-            String res = prefs.get("last_result");
-            boolean ok = res.equals("ok");
-            long at = prefs.getLong("last_check_at", 0);
-            homeStatus = text(at == 0 ? "Not checked yet" : (ok ? "✓ Up to date as of " : "Last check ") + when(at)
-                    + (ok || res.isEmpty() ? "" : ": " + res), 22, ok ? GOOD : (res.isEmpty() ? MUTED : BAD), true);
-        }
-        long next = prefs.getLong("last_check_at", 0) + prefs.intervalMinutes() * 60_000L;
-        text("Checks every " + prefs.intervalMinutes() + " minutes" + (prefs.getLong("last_check_at", 0) == 0 ? "" : ", next about " + when(next)), 18, MUTED, false);
-        space(12);
-        try {
-            JSONArray items = new JSONArray(prefs.get("items_json").isEmpty() ? "[]" : prefs.get("items_json"));
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject it = items.getJSONObject(i);
-                String st = it.optString("state");
-                int color = st.equals("current") || st.equals("installed") ? GOOD : st.equals("failed") ? BAD : MUTED;
-                String have = it.optString("installed");
-                String want = it.optString("wanted");
-                String ver = have.isEmpty() ? (want.isEmpty() ? "" : "  (wanted " + want + ")") : "  " + have + (want.equals(have) || want.isEmpty() ? "" : " → " + want);
-                text("•  " + it.optString("name") + ver + "  —  " + it.optString("message"), 20, color, false);
-            }
-            if (items.length() == 0) text("No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 20, MUTED, false);
-        } catch (Exception ignored) { /* a bad cache just shows nothing */ }
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 900;
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        page.addView(cols, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        int pend = 0;
-        try {
-            pend = new JSONArray(prefs.get("pending_json").isEmpty() ? "[]" : prefs.get("pending_json")).length();
-        } catch (Exception ignored) { /* none */ }
-        space(12);
-        if (pend > 0) {
-            text(pend + " thing" + (pend == 1 ? "" : "s") + " need your OK on this TV. Uninstalling an app means logging in to it again.", 20, BAD, false);
-            button("Confirm (" + pend + ")", () -> background("confirm pending", true, launcher));
+        LinearLayout left = Ui.column(this);
+        LinearLayout right = Ui.column(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(wide ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 5f);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(wide ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6f);
+        if (wide) rp.leftMargin = dp(28);
+        else rp.topMargin = dp(20);
+        cols.addView(left, lp);
+        cols.addView(right, rp);
+
+        LinearLayout status = Ui.card(this);
+        status.addView(Ui.sectionTitle(this, "Status"));
+        homeMain = Ui.text(this, "", 26, Ui.FG, true);
+        homeMain.setPadding(0, dp(8), 0, 0);
+        status.addView(homeMain);
+        homeSub = Ui.text(this, "", 17, Ui.MUTED, false);
+        status.addView(homeSub);
+        homeNext = Ui.text(this, "", 17, Ui.MUTED, false);
+        status.addView(homeNext);
+        left.addView(status);
+
+        homePending = Ui.card(this);
+        homePending.setBackground(Ui.rect(this, Color.parseColor("#3A2F17"), 16, 0, 0));
+        homePendingText = Ui.text(this, "", 18, Ui.WARN, false);
+        homePending.addView(homePendingText);
+        homePending.setVisibility(View.GONE);
+        left.addView(homePending, Ui.gap(this, 14));
+
+        homeConfirm = Ui.button(this, "Confirm", true, () -> background("confirm pending", true, launcher));
+        homeConfirm.setVisibility(View.GONE);
+        left.addView(homeConfirm, Ui.gap(this, 14));
+        Button check = Ui.button(this, "Check now", true, () -> background("manual (Check now)", true, null));
+        left.addView(check, Ui.gap(this, 14));
+        left.addView(Ui.button(this, "Settings", false, this::showSettings), Ui.gap(this, 10));
+        left.addView(Ui.button(this, "Logs", false, this::showLogs), Ui.gap(this, 10));
+
+        LinearLayout apps = Ui.card(this);
+        apps.addView(Ui.sectionTitle(this, "Apps"));
+        homeApps = Ui.column(this);
+        apps.addView(homeApps);
+        right.addView(apps);
+
+        homeSig = "";
+        appsSig = "";
+        refreshHome(true);
+        check.requestFocus();
+    }
+
+    /** Updates the home screen's views in place. Nothing is rebuilt unless what it shows changed. */
+    private void refreshHome(boolean force) {
+        if (homeMain == null) return;
+        boolean running = Checker.running();
+        String res = prefs.get("last_result");
+        long at = prefs.getLong("last_check_at", 0);
+        String items = prefs.get("items_json");
+        String pend = prefs.get("pending_json");
+        String sig = running + "|" + Checker.step() + "|" + res + "|" + at + "|" + items + "|" + pend + "|" + prefs.intervalMinutes();
+        if (!force && sig.equals(homeSig)) return;
+        homeSig = sig;
+
+        if (running) {
+            homeMain.setText("Working…");
+            homeMain.setTextColor(Ui.ACCENT);
+            homeSub.setText(Checker.step());
+        } else if (at == 0) {
+            homeMain.setText("Not checked yet");
+            homeMain.setTextColor(Ui.MUTED);
+            homeSub.setText("The first check runs in a moment, or press Check now.");
+        } else if (res.equals("ok")) {
+            homeMain.setText("✓  Up to date");
+            homeMain.setTextColor(Ui.GOOD);
+            homeSub.setText("Checked " + when(at));
+        } else {
+            homeMain.setText("Needs attention");
+            homeMain.setTextColor(Ui.BAD);
+            homeSub.setText(res + "\nChecked " + when(at));
         }
-        button("Check now", () -> background("manual (Check now)", true, null));
-        button("Settings", this::showSettings);
-        button("Logs", this::showLogs);
-        if (!again) focusFirst();
+        homeNext.setText("Checks every " + prefs.intervalMinutes() + " minutes" + (at == 0 ? "" : ", next about " + when(at + prefs.intervalMinutes() * 60_000L)));
+
+        int n = 0;
+        try {
+            n = new JSONArray(pend.isEmpty() ? "[]" : pend).length();
+        } catch (Exception ignored) { /* none */ }
+        homePending.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+        homeConfirm.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+        if (n > 0) {
+            homePendingText.setText(n + (n == 1 ? " thing waits" : " things wait") + " for your OK on this TV. Uninstalling an app means logging in to it again.");
+            homeConfirm.setText("Confirm  (" + n + ")");
+        }
+
+        if (!items.equals(appsSig)) {
+            appsSig = items;
+            homeApps.removeAllViews();
+            try {
+                JSONArray arr = new JSONArray(items.isEmpty() ? "[]" : items);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject it = arr.getJSONObject(i);
+                    String st = it.optString("state");
+                    int color = st.equals("current") || st.equals("installed") ? Ui.GOOD : st.equals("failed") ? Ui.BAD : Ui.WARN;
+                    String have = it.optString("installed");
+                    String want = it.optString("wanted");
+                    String ver = have.isEmpty() ? (want.isEmpty() ? "" : "wanted " + want + "  ·  ") : have + (want.equals(have) || want.isEmpty() ? "" : " → " + want) + "  ·  ";
+                    homeApps.addView(Ui.appRow(this, it.optString("name"), ver + it.optString("message"), color));
+                }
+                if (arr.length() == 0) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
+            } catch (Exception ignored) { /* a bad cache just shows nothing */ }
+        }
     }
 
     private void background(String why, boolean runNow, Installer.Launcher l) {
@@ -472,19 +604,8 @@ public final class MainActivity extends Activity {
             toast("A check is already running");
             return;
         }
-        new Thread(() -> {
-            Checker.run(this, why, runNow, l);
-            ui.post(() -> {
-                if (screen == Screen.HOME) showHome();
-            });
-        }).start();
-        ui.postDelayed(() -> {
-            if (screen == Screen.HOME) showHome();
-        }, 400);
-    }
-
-    private static String when(long ms) {
-        return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(ms));
+        new Thread(() -> Checker.run(this, why, runNow, l)).start();
+        ui.postDelayed(() -> refreshHome(true), 300);
     }
 
     // ---- settings ----
@@ -493,71 +614,80 @@ public final class MainActivity extends Activity {
 
     private void showSettings() {
         screen(Screen.SETTINGS, "Settings", "Changes apply at once. “server” means whatever the TV Patcher page says.");
-        int iv = prefs.getInt("interval_override", 0);
-        button("Check every: " + (iv == 0 ? "server (" + (prefs.getInt("interval_server", 60) >= 15 ? prefs.getInt("interval_server", 60) : 60) + " min)" : iv + " min"), () -> {
+        confirmUnpair = false;
+
+        page.addView(Ui.sectionTitle(this, "Checking"));
+        row(() -> {
+            int iv = prefs.getInt("interval_override", 0);
+            int sv = prefs.getInt("interval_server", 60);
+            return "Check every:  " + (iv == 0 ? "server (" + (sv >= 15 ? sv : 60) + " min)" : iv + " min");
+        }, () -> {
             int idx = 0;
             for (int i = 0; i < INTERVALS.length; i++) if (INTERVALS[i] == prefs.getInt("interval_override", 0)) idx = i;
             prefs.putInt("interval_override", INTERVALS[(idx + 1) % INTERVALS.length]);
             Scheduler.schedule(this, prefs);
-            showSettings();
         });
-        int pl = prefs.getInt("playing_override", -1);
-        button("Install while something is playing: " + (pl < 0 ? "server (" + (prefs.getInt("playing_server", 0) == 1 ? "yes" : "no") + ")" : pl == 1 ? "yes" : "no"), () -> {
+        row(() -> {
+            int pl = prefs.getInt("playing_override", -1);
+            return "Install while something is playing:  " + (pl < 0 ? "server (" + (prefs.getInt("playing_server", 0) == 1 ? "yes" : "no") + ")" : pl == 1 ? "yes" : "no");
+        }, () -> {
             int cur = prefs.getInt("playing_override", -1);
             prefs.putInt("playing_override", cur < 0 ? 0 : cur == 0 ? 1 : -1);
-            showSettings();
         });
-        space(8);
-        text("Telegram", 24, FG, true);
-        button("Messages: " + (prefs.telegramOn() ? "on" : "off"), () -> {
-            prefs.putInt("telegram_off", prefs.telegramOn() ? 1 : 0);
-            showSettings();
-        });
-        button("Say when an app was installed: " + (prefs.notifySuccess() ? "yes" : "no (problems only)"), () -> {
-            prefs.putInt("notify_success_off", prefs.notifySuccess() ? 1 : 0);
-            showSettings();
-        });
-        String tok = prefs.telegramToken();
-        button("Bot: " + (tok.isEmpty() ? "not set" : "…" + tok.substring(Math.max(0, tok.length() - 4)) + ", chat " + prefs.telegramChat())
-                + (prefs.get("tg_token_override").isEmpty() ? " (from the server)" : " (set on this TV)") + "  — change", this::showTelegram);
-        button("Send a test message", () -> new Thread(() -> {
+
+        space(14);
+        page.addView(Ui.sectionTitle(this, "Telegram"));
+        row(() -> "Messages:  " + (prefs.telegramOn() ? "on" : "off"), () -> prefs.putInt("telegram_off", prefs.telegramOn() ? 1 : 0));
+        row(() -> "Say when an app was installed:  " + (prefs.notifySuccess() ? "yes" : "no (problems only)"),
+                () -> prefs.putInt("notify_success_off", prefs.notifySuccess() ? 1 : 0));
+        row(() -> {
+            String tok = prefs.telegramToken();
+            return "Bot:  " + (tok.isEmpty() ? "not set" : "…" + tok.substring(Math.max(0, tok.length() - 4)) + ", chat " + prefs.telegramChat())
+                    + (prefs.get("tg_token_override").isEmpty() ? "  (from the server)" : "  (set on this TV)") + "   — change";
+        }, this::showTelegram);
+        row(() -> "Send a test message", () -> new Thread(() -> {
             String err = Checker.testMessage(this);
             ui.post(() -> toast(err == null ? "Sent. Check Telegram." : "Not sent: " + err));
         }).start());
-        space(8);
-        text("Permissions", 24, FG, true);
-        button("Install apps: " + (DeviceFacts.canInstall(this) ? "allowed ✓" : "NOT allowed — open the setting"), () -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                toast("This TV has no such screen.");
-            }
-        });
-        button("Background checks: " + (batteryExempt() ? "allowed ✓" : "may be delayed — allow"), this::askBatteryExemption);
-        space(8);
-        text("Server", 24, FG, true);
-        button("Server: " + prefs.server() + "  — pair with another", () -> {
+
+        space(14);
+        page.addView(Ui.sectionTitle(this, "Permissions"));
+        permissionRows();
+
+        space(14);
+        page.addView(Ui.sectionTitle(this, "Server"));
+        row(() -> "Server:  " + prefs.server() + "   — pair with another", () -> {
             prefs.unpair();
             Scheduler.cancelAll(this);
             showServer();
         });
-        button("Unpair this TV", () -> {
+        row(() -> confirmUnpair ? "Press again to unpair this TV" : "Unpair this TV", () -> {
+            if (!confirmUnpair) {
+                confirmUnpair = true;
+                ui.postDelayed(() -> {
+                    confirmUnpair = false;
+                    refreshLabels();
+                }, 4000);
+                return;
+            }
             prefs.unpair();
             Scheduler.cancelAll(this);
             toast("Unpaired. Remove it on the page too if you are done with it.");
             showPermission();
         });
-        button("Back", this::showHome);
+        space(8);
+        button("Back", true, this::showHome);
         focusFirst();
     }
 
     private void showTelegram() {
-        screen(Screen.TELEGRAM, "Telegram bot", "Normally the server hands these over when it pairs the TV. Fill them in to use a different bot on this TV; clear them to follow the server.");
-        text("Bot token", 20, MUTED, false);
-        final EditText tok = field("123456:ABC…", prefs.get("tg_token_override"), false);
-        text("Chat id", 20, MUTED, false);
-        final EditText chat = field("123456789", prefs.get("tg_chat_override"), false);
-        button("Save", () -> {
+        screen(Screen.TELEGRAM, "Telegram bot", "The server hands these over when it pairs the TV. Fill them in to use a different bot on this TV; clear them to follow the server.");
+        text("Bot token", 18, Ui.MUTED, false);
+        final EditText tok = field("123456:ABC…", prefs.get("tg_token_override"));
+        text("Chat id", 18, Ui.MUTED, false);
+        final EditText chat = field("123456789", prefs.get("tg_chat_override"));
+        space(8);
+        button("Save", true, () -> {
             prefs.put("tg_token_override", tok.getText().toString().trim());
             prefs.put("tg_chat_override", chat.getText().toString().trim());
             log.hide(prefs.telegramToken());
@@ -571,7 +701,7 @@ public final class MainActivity extends Activity {
 
     private void showLogs() {
         screen(Screen.LOGS, "Logs", "Every check writes a full log. A failed check sends its log to Telegram by itself.");
-        button("Send the debug log to Telegram", () -> new Thread(() -> {
+        button("Send the debug log to Telegram", true, () -> new Thread(() -> {
             String err = Checker.sendLogNow(this);
             ui.post(() -> toast(err == null ? "Sent. Check Telegram." : "Not sent: " + err));
         }).start());
@@ -580,13 +710,16 @@ public final class MainActivity extends Activity {
             showLogs();
         });
         button("Back", this::showHome);
+        space(14);
         String all = DeviceFacts.header(this, prefs) + "\n" + log.allText();
         String[] lines = all.split("\n");
         StringBuilder b = new StringBuilder();
         for (int i = Math.max(0, lines.length - 250); i < lines.length; i++) b.append(lines[i]).append('\n');
-        TextView t = text(b.toString(), 14, FG, false);
+        LinearLayout card = Ui.card(this);
+        TextView t = Ui.text(this, b.toString(), 14, Ui.FG, false);
         t.setTypeface(Typeface.MONOSPACE);
-        t.setTextIsSelectable(false);
+        card.addView(t);
+        page.addView(card);
         focusFirst();
     }
 }

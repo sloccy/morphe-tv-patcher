@@ -1025,9 +1025,21 @@ func TestAgentRoutesAreNotBehindThePageGuardsButThePageIs(t *testing.T) {
 	if code, _ := do(t, srv, "GET", "/agent.apk", "", nil); code != http.StatusOK {
 		t.Fatalf("/agent.apk: %d", code)
 	}
+	// the short download page is reachable by any Host name or by IP, with no allow-list involved
+	for _, p := range []string{"/d", "/d/tv-patcher.apk"} {
+		if code, _ := do(t, srv, "GET", p, "", map[string]string{"Host": "tv.sloccy.com"}); code != http.StatusOK {
+			t.Fatalf("%s by name: %d", p, code)
+		}
+	}
 	// the page keeps every guard, including for the new approval route
 	if code, _ := do(t, srv, "POST", "/api/enrollments/x/approve", `{"code":"123456"}`, map[string]string{"Origin": "http://evil.example"}); code != http.StatusForbidden {
 		t.Fatalf("a cross-origin approval got %d", code)
+	}
+	if code, _ := do(t, srv, "DELETE", "/api/enrollments/nope", "", nil); code != http.StatusNotFound {
+		t.Fatalf("dismissing an unknown pairing got %d", code)
+	}
+	if code, _ := do(t, srv, "DELETE", "/api/enrollments/x", "", map[string]string{"Origin": "http://evil.example"}); code != http.StatusForbidden {
+		t.Fatalf("a cross-origin dismissal got %d", code)
 	}
 	if code, _ := do(t, srv, "POST", "/api/enrollments/nope/approve", `{"code":"123456"}`, nil); code != http.StatusBadRequest {
 		t.Fatalf("approving an unknown pairing got %d", code)
