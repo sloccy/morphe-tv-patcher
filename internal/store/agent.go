@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -191,6 +192,7 @@ func (s *Store) RevokeAgent(deviceID string) error {
 		}
 	}
 	_ = os.Remove(s.agentLogPath(deviceID))
+	s.kickLocked(deviceID) // a waiting app finds out it was unpaired instead of waiting on a dead token
 	return s.writeAgents()
 }
 
@@ -262,7 +264,9 @@ func (s *Store) SetDesiredBatch(deviceID string, m map[string]Desired) error {
 		d.Package = pkg
 		s.agents.Desired[deviceID+"/"+pkg] = &d
 	}
-	return s.writeAgents()
+	err := s.writeAgents()
+	s.kickLocked(deviceID) // the TV's waiting app can pick the new set up at once
+	return err
 }
 
 // Prep says a run is still building a device's set of apps. It is kept in memory only, so a
@@ -317,6 +321,112 @@ func (s *Store) DesiredFiles() map[string]bool {
 		out[d.File] = true
 	}
 	return out
+}
+
+// ---- pairing mode ----
+
+// maxAutoPerHour caps how many TVs are approved by themselves in an hour. Past it, pairing falls back
+// to typing the code, so a misbehaving or hostile device on the network cannot create devices without end.
+const maxAutoPerHour = 5
+
+// ManualPairing says whether every pairing needs its code typed on the page.
+func (s *Store) ManualPairing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings.ManualPairing
+}
+
+// SetManualPairing chooses between approving TVs by themselves (the default) and asking for the code.
+func (s *Store) SetManualPairing(manual bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.ManualPairing = manual
+	return s.write("settings.json", s.settings)
+}
+
+// TryAutoApprove says whether another TV may be approved without its code, and counts it if so.
+func (s *Store) TryAutoApprove(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settings.ManualPairing {
+		return false
+	}
+	recent := s.autoPaired[:0]
+	for _, t := range s.autoPaired {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	s.autoPaired = recent
+	if len(s.autoPaired) >= maxAutoPerHour {
+		return false
+	}
+	s.autoPaired = append(s.autoPaired, now)
+	return true
+}
+
+// DeviceForTV finds the device a TV that asks to pair most likely is: the one at its address, else
+// the one with its name. Empty when it is new.
+func (s *Store) DeviceForTV(host, name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.settings.Devices {
+		if d.Host != "" && d.Host == host {
+			return d.ID
+		}
+	}
+	for _, d := range s.settings.Devices {
+		if name != "" && strings.EqualFold(d.Name, strings.TrimSpace(name)) {
+			return d.ID
+		}
+	}
+	return ""
+}
+
+// ---- waking a TV ----
+
+func (s *Store) kickLocked(deviceID string) {
+	s.kicks[deviceID]++
+	if ch, ok := s.kickCh[deviceID]; ok {
+		close(ch)
+		delete(s.kickCh, deviceID)
+	}
+}
+
+// Kick tells a TV's waiting app that something changed for it (its set was published, a log was
+// asked for). Counters live in memory: after a restart they start again from zero, which the app
+// reads as "changed" once.
+func (s *Store) Kick(deviceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kickLocked(deviceID)
+}
+
+// WaitKick returns as soon as the device's counter differs from since, or after timeout. changed is
+// false when it timed out (or ctx ended) with nothing new.
+func (s *Store) WaitKick(ctx context.Context, deviceID string, since int, timeout time.Duration) (n int, changed bool) {
+	s.mu.Lock()
+	if cur := s.kicks[deviceID]; cur != since {
+		s.mu.Unlock()
+		return cur, true
+	}
+	ch, ok := s.kickCh[deviceID]
+	if !ok {
+		ch = make(chan struct{})
+		s.kickCh[deviceID] = ch
+	}
+	s.mu.Unlock()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-ch:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.kicks[deviceID], true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return since, false
 }
 
 // ---- enrollment ----

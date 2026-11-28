@@ -426,6 +426,25 @@ function waitingSection() {
     }),
     msgLine("waiting"));
 }
+async function doPairingMode(auto) {
+  await act({ key: "pairing", scope: "pairing", run: () => api("PUT", "/api/pairing", { auto }),
+    ok: auto ? "TVs on your network now pair themselves." : "TVs now need the code they show." });
+}
+
+function pairingSection() {
+  const auto = !!(server.pairing && server.pairing.auto);
+  return h("section", { class: "card sec" },
+    h("div", { class: "row" },
+      h("div", { class: "grow" },
+        h("strong", {}, "Pairing"),
+        h("div", { class: "sub" }, auto
+          ? "A TV on your network that opens TV Patcher is paired by itself (to the device already at its address or with its name, else a new one). While this is on, any device on the network can pair and is given the Telegram bot token."
+          : "A TV shows a 6-digit code; type it under Waiting TVs to pair it.")),
+      h("label", {}, h("input", { type: "checkbox", id: "pairing-auto", checked: auto, disabled: busy.has("pairing"),
+        onchange: ev => doPairingMode(ev.target.checked) }), " Pair TVs by themselves")),
+    msgLine("pairing"));
+}
+
 async function doDismiss(e) {
   await act({ key: "dismiss-" + e.id, scope: "waiting", run: () => api("DELETE", "/api/enrollments/" + encodeURIComponent(e.id)), ok: "Dismissed." });
 }
@@ -833,7 +852,7 @@ function gettingStarted() {
   const devs = server.devices || [];
   const steps = [
     ["Add a patch repository under Patch sources.", (server.sources || []).length > 0],
-    ["Install TV Patcher on your TV and open it; type its code under Waiting TVs. (Or add the TV by IP address under Devices and press Pair…)", devs.some(d => d.agent || (d.info && d.info.paired_at))],
+    ["Install TV Patcher on your TV (its web browser, tv.sloccy.com/d) and open it: it pairs itself, or shows a code to type under Waiting TVs. (Or add the TV by IP address under Devices and press Pair…)", devs.some(d => d.agent || (d.info && d.info.paired_at))],
     ["Tick apps and press Save.", devs.some(d => (d.effective || []).length > 0)],
   ];
   if (steps.every(s => s[1])) return null;
@@ -892,6 +911,7 @@ function build() {
     setsSection(),
     patchesSection(),
     sourcesSection(),
+    pairingSection(),
     notifySection(),
   ];
 }

@@ -370,10 +370,13 @@ final class Checker {
         }
         if (forcedAgain) log.line("    the server asked for it to be installed again (force " + forceSeq + ")");
 
-        if (!skipPlaying && !prefs.installWhilePlaying() && DeviceFacts.playing(ctx)) {
-            log.line("    something is playing: waiting (Check now on the TV, or Run now on the page, installs anyway)");
-            item(pkg, name, "deferred", "waiting, something is playing", have == null ? "" : have.versionName, version);
-            return;
+        if (!skipPlaying) {
+            String busy = inUse(ip, pkg);
+            if (busy != null) {
+                log.line("    " + busy + ": leaving " + name + " for the next check (Check now, or Run now on the page, updates it anyway)");
+                item(pkg, name, "deferred", "waiting, " + busy, have == null ? "" : have.versionName, version);
+                return;
+            }
         }
         if (!DeviceFacts.canInstall(ctx)) {
             String why = "TV Patcher is not allowed to install apps yet: open Settings in TV Patcher and grant “Install unknown apps”.";
@@ -457,6 +460,23 @@ final class Checker {
         String why = name + ": install failed. " + (r == null ? "" : r.toString());
         item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
         problems.add(new Problem("app:" + pkg, why, true));
+    }
+
+    /**
+     * Why this app must wait, or null when it can be updated now. Updating an app closes it, so the
+     * only thing that matters is whether the person is in it. With "usage access" that is exact: the
+     * screen is on and this app is the one in front. Without it, the safe old rule: wait while anything
+     * plays. The setting "update the app I'm using" switches the wait off.
+     */
+    private String inUse(String installedPkg, String pkg) {
+        if (prefs.installWhilePlaying()) return null;
+        if (DeviceFacts.usageAccess(ctx)) {
+            if (!DeviceFacts.screenOn(ctx)) return null;
+            String front = DeviceFacts.foregroundPackage(ctx);
+            log.line("    app in front: " + front);
+            return front != null && (front.equals(installedPkg) || front.equals(pkg)) ? "you are using it" : null;
+        }
+        return DeviceFacts.playing(ctx) ? "something is playing (give TV Patcher usage access to wait only for the app you are in)" : null;
     }
 
     private void done(String pkg, String name, Installed before, String version, int forceSeq, File apk) {

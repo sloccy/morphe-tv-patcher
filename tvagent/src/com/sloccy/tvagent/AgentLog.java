@@ -30,6 +30,7 @@ final class AgentLog {
     private static final Object LOCK = new Object();
 
     private final File dir;
+    private boolean discard;
     private final List<String> secrets = new ArrayList<>();
     private StringBuilder current = new StringBuilder();
     private File currentFile;
@@ -40,6 +41,13 @@ final class AgentLog {
         dir = new File(c.getFilesDir(), "logs");
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
+    }
+
+    /** A log that keeps nothing, for code that runs all day and must not grow without end. */
+    static AgentLog discarding(Context c) {
+        AgentLog l = new AgentLog(c);
+        l.discard = true;
+        return l;
     }
 
     /** Anything passed here is replaced by *** wherever it appears in the log from now on. */
@@ -58,6 +66,7 @@ final class AgentLog {
     }
 
     void line(String s) {
+        if (discard) return;
         synchronized (LOCK) {
             String text = redact(stamp.format(new Date()) + "  " + s);
             current.append(text).append('\n');

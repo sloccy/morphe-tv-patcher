@@ -91,6 +91,7 @@ public final class MainActivity extends Activity {
         log.hide(prefs.telegramToken());
         if (prefs.paired()) {
             Scheduler.schedule(this, prefs);
+            KeepAliveService.start(this);
             showHome();
         } else {
             showPermission();
@@ -277,9 +278,43 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** The two permission rows, shared by the wizard and the settings. */
+    private Intent usageIntent() {
+        return new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + getPackageName()));
+    }
+
+    private Intent hibernationIntent() {
+        return new Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, Uri.parse("package:" + getPackageName()));
+    }
+
+    private boolean canResolve(Intent i) {
+        return i.resolveActivity(getPackageManager()) != null;
+    }
+
+    private void open(Intent i, String missing) {
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            toast(missing);
+        }
+    }
+
+    /** The permission rows, shared by the wizard and the settings. */
     private void permissionRows() {
         row(() -> DeviceFacts.canInstall(this) ? "✓  Installing apps is allowed" : "Allow installing apps  (not allowed yet)", this::openInstallSetting);
+        if (canResolve(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) {
+            row(() -> DeviceFacts.usageAccess(this) ? "✓  Knows which app you are using, and never updates that one"
+                    : "Allow usage access  (so only the app you are using waits for its update)", () -> {
+                // the page for this app where there is one, the general list where there is not
+                if (canResolve(usageIntent())) open(usageIntent(), "This TV has no such screen.");
+                else open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS), "This TV has no such screen.");
+            });
+        } else {
+            text("Usage access: this TV has no setting for it, so updates wait while anything is playing.", 16, Ui.MUTED, false);
+        }
+        if (canResolve(hibernationIntent()) && !DeviceFacts.hibernationExempt(this)) {
+            row(() -> DeviceFacts.hibernationExempt(this) ? "✓  Android will not pause TV Patcher when unused"
+                    : "Stop Android pausing TV Patcher when unused", () -> open(hibernationIntent(), "This TV has no such screen."));
+        }
         if (batteryDialogExists()) {
             row(() -> batteryExempt() ? "✓  Background checks are allowed" : "Allow background checks  (they may be delayed while the TV is off)", this::askBattery);
         } else {
@@ -436,7 +471,13 @@ public final class MainActivity extends Activity {
                 final String secret = j.getString("secret");
                 log.hide(secret);
                 final String digits = j.getString("code");
+                final boolean auto = j.optBoolean("approved");
                 ui.post(() -> {
+                    if (auto) {
+                        status.setTextColor(Ui.GOOD);
+                        status.setText("Approved by the server. Finishing…");
+                        return;
+                    }
                     status.setText("");
                     codeCard.setVisibility(View.VISIBLE);
                     code.setText(digits.substring(0, 3) + " " + digits.substring(3));
@@ -464,7 +505,10 @@ public final class MainActivity extends Activity {
                         pairing = false;
                         Scheduler.schedule(this, prefs);
                         Scheduler.now(this, Scheduler.NOW, 0);
-                        ui.post(this::showHome);
+                        ui.post(() -> {
+                            KeepAliveService.start(this);
+                            showHome();
+                        });
                         return;
                     }
                 }
@@ -629,10 +673,16 @@ public final class MainActivity extends Activity {
         });
         row(() -> {
             int pl = prefs.getInt("playing_override", -1);
-            return "Install while something is playing:  " + (pl < 0 ? "server (" + (prefs.getInt("playing_server", 0) == 1 ? "yes" : "no") + ")" : pl == 1 ? "yes" : "no");
+            return "Update the app I'm using:  " + (pl < 0 ? "server (" + (prefs.getInt("playing_server", 0) == 1 ? "yes" : "no") + ")" : pl == 1 ? "yes" : "no");
         }, () -> {
             int cur = prefs.getInt("playing_override", -1);
             prefs.putInt("playing_override", cur < 0 ? 0 : cur == 0 ? 1 : -1);
+        });
+
+        row(() -> "Stay connected for instant updates:  " + (prefs.keepAlive() ? "on" : "off"), () -> {
+            prefs.putInt("keepalive_off", prefs.keepAlive() ? 1 : 0);
+            if (prefs.keepAlive()) KeepAliveService.start(this);
+            else KeepAliveService.stop(this);
         });
 
         space(14);
@@ -659,6 +709,7 @@ public final class MainActivity extends Activity {
         row(() -> "Server:  " + prefs.server() + "   — pair with another", () -> {
             prefs.unpair();
             Scheduler.cancelAll(this);
+            KeepAliveService.stop(this);
             showServer();
         });
         row(() -> confirmUnpair ? "Press again to unpair this TV" : "Unpair this TV", () -> {
@@ -672,6 +723,7 @@ public final class MainActivity extends Activity {
             }
             prefs.unpair();
             Scheduler.cancelAll(this);
+            KeepAliveService.stop(this);
             toast("Unpaired. Remove it on the page too if you are done with it.");
             showPermission();
         });

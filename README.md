@@ -57,26 +57,33 @@ switched on and no pairing key that expires.
 
 **Set up a TV (once).**
 
-1. On the TV open the **Downloader** app (or any browser) and go to `http://<server>:8093/agent.apk`.
-   Install it; Android asks to allow installs from that app.
-2. Open **TV Patcher** on the TV. The wizard has three steps: allow it to install apps (and to run in the
-   background), pick the server (it is found on the network by itself, or type its address; **Test
-   connection** says what is wrong if it cannot be reached) and name the TV.
-3. The TV shows a six-digit code. On this page, under **Waiting TVs**, type it, choose the device
-   (or a new one) and press **Approve**. Then tick its apps and press **Run now**.
+1. On the TV open its web browser and go to `tv.sloccy.com/d` (or `http://<server>:8093/d`, which needs
+   nothing else running). Download and install **TV Patcher**; Android asks once to allow installs from
+   the browser.
+2. Open **TV Patcher** on the TV. The wizard has three short steps: allow it to install apps (and, if the
+   TV has the screen, usage access), pick the server (found by itself), and name the TV.
+3. That is all: a TV on your network **pairs itself**. It becomes the device already at its address, else
+   the one with its name, else a new one. Then tick its apps and press **Run now**. Under **Pairing** on
+   the page you can switch this off, and a TV then shows a 6-digit code to type under **Waiting TVs**
+   (**Dismiss** forgets a request). While pairing is automatic, any device on your network can pair and is
+   handed the Telegram bot token; the page has no login either, so keep the network trusted.
 
-An existing TV that was set up over ADB keeps its apps: in step 3 pick its existing device, and the
-first update of each app asks for one confirmation on the TV (Android only updates silently what the
+An existing TV that was set up over ADB keeps its apps and its device: it is matched by its address, and
+the first update of each app asks for one confirmation on the TV (Android only updates silently what the
 app installed itself). Open TV Patcher and press **Confirm**.
 
 **What happens after that.** Every hour (set `AGENT_INTERVAL`, or change it on the TV) the app asks the
 server for its list. For each app it works out what is installed with the same identity the server
 uses (`tv-patcher digest`: every file's name, checksum and size plus the signing key) and installs only
 what is different, so an app you removed by hand comes back within the hour and a release that
-changes nothing for an app is not installed at all. It waits while something is playing (the page's
-**Run now**, or **Check now** on the TV, installs regardless). **Run now** on the page tells the server
-to build and queue the apps; the TV picks them up at its next check, or at once with **Check now** on
-the TV. The page shows when each TV last checked in and what it said.
+changes nothing for an app is not installed at all. It never updates the app you are
+using: with **usage access** granted (Settings on the TV, if it has that screen) only the app in front waits and
+everything else updates at once; without it, updates wait while anything is playing. The page's **Run now**
+and **Check now** on the TV install regardless. **Run now** on the page tells the server
+to build the apps; when a TV's whole set is ready it is published to it at once, and the TV, which keeps
+one request open to the server (a small foreground service, switchable in its Settings), installs within
+seconds. A TV in deep standby hears about it at its next scheduled check (at most the interval, an hour by
+default) and when it is turned on. The page shows when each TV last checked in and what it said.
 
 **What still needs somebody at the TV.** Android always asks before it uninstalls, so an app that has to
 be removed first (the older build is installed, or it was signed with another key: the usual case for

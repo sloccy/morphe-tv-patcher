@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,8 @@ type Server struct {
 	TelegramToken, TelegramChat string
 	// Notify sends this server's own messages (the silence alert).
 	Notify func(ctx context.Context, text string)
+	// WaitFor is how long a waiting app is held before being told "nothing yet" (default 50 s).
+	WaitFor time.Duration
 
 	mu        sync.Mutex
 	agentInfo agentFileInfo
@@ -64,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/enroll", s.enroll)
 	mux.HandleFunc("GET /agent/enroll/{id}", s.collect)
 	mux.HandleFunc("GET /agent/manifest", s.authed(s.manifest))
+	mux.HandleFunc("GET /agent/wait", s.authed(s.wait))
 	mux.HandleFunc("POST /agent/report", s.authed(s.report))
 	mux.HandleFunc("POST /agent/log", s.authed(s.uploadLog))
 	mux.HandleFunc("GET /agent/apk/{sha}", s.authed(s.apkFile))
@@ -142,6 +146,19 @@ func (s *Server) deviceName(id string) string {
 	return id
 }
 
+// wait holds the request until something changes for this TV (its set was published, a log was
+// asked for) or the wait runs out, so the app learns of it within a moment instead of at its next
+// hourly check. The number it passes is the last one it saw; the server's answer says whether it moved.
+func (s *Server) wait(w http.ResponseWriter, r *http.Request, a store.Agent) {
+	since, _ := strconv.Atoi(r.URL.Query().Get("since"))
+	d := s.WaitFor
+	if d <= 0 {
+		d = 50 * time.Second
+	}
+	n, changed := s.Store.WaitKick(r.Context(), a.DeviceID, since, d)
+	writeJSON(w, http.StatusOK, map[string]any{"kick": n, "changed": changed})
+}
+
 // ---- pairing ----
 
 type enrollIn struct {
@@ -165,8 +182,44 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, err.Error())
 		return
 	}
-	slog.Info("a TV asks to be paired", "name", e.Name, "model", e.Model, "from", host)
-	writeJSON(w, http.StatusCreated, map[string]any{"id": e.ID, "secret": secret, "code": e.Code})
+	approved := s.autoApprove(e, host)
+	if !approved {
+		slog.Info("a TV asks to be paired", "name", e.Name, "model", e.Model, "from", host)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": e.ID, "secret": secret, "code": e.Code, "approved": approved})
+}
+
+// autoApprove pairs a TV without its code when that is switched on (the default) and the request
+// comes from this network. The device is the one already at its address, else the one with its
+// name, else a new one. The rules: a private address that is not this machine, at most a few an
+// hour (Store.TryAutoApprove), and "manual pairing" on the page turns it all off.
+func (s *Server) autoApprove(e store.Enrollment, host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsPrivate() || ip.IsLoopback() || isOwnAddress(ip) {
+		return false
+	}
+	if !s.Store.TryAutoApprove(s.now()) {
+		return false
+	}
+	dev, err := s.Store.ApproveEnrollment(e.ID, e.Code, s.Store.DeviceForTV(host, e.Name), e.Name, s.now())
+	if err != nil {
+		slog.Warn("could not pair a TV by itself; it will need its code", "name", e.Name, "from", host, "err", err)
+		return false
+	}
+	slog.Info("a TV on the network was paired by itself", "device", dev.ID, "name", e.Name, "model", e.Model, "from", host)
+	return true
+}
+
+// isOwnAddress says whether ip is one of this machine's addresses: a request that comes from
+// the server itself (a reverse proxy in front of it, say) says nothing about which TV is asking.
+func isOwnAddress(ip net.IP) bool {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // collect is the app asking whether its pairing was approved. The token is handed over once.

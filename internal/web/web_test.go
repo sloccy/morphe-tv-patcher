@@ -1045,3 +1045,29 @@ func TestAgentRoutesAreNotBehindThePageGuardsButThePageIs(t *testing.T) {
 		t.Fatalf("approving an unknown pairing got %d", code)
 	}
 }
+
+func TestThePairingModeCanBeChangedFromThePage(t *testing.T) {
+	srv, s, _ := setup(t)
+	var state struct {
+		Pairing struct {
+			Auto bool `json:"auto"`
+		} `json:"pairing"`
+	}
+	read := func() bool {
+		_, body := do(t, srv, "GET", "/api/state", "", nil)
+		_ = json.Unmarshal([]byte(body), &state)
+		return state.Pairing.Auto
+	}
+	if !read() {
+		t.Fatal("pairing by themselves is the default")
+	}
+	if code, _ := do(t, srv, "PUT", "/api/pairing", `{"auto":false}`, nil); code != http.StatusOK {
+		t.Fatalf("PUT: %d", code)
+	}
+	if read() || !s.Store.ManualPairing() {
+		t.Fatal("manual pairing was not switched on")
+	}
+	if code, _ := do(t, srv, "PUT", "/api/pairing", `{"auto":false}`, map[string]string{"Origin": "http://evil.example"}); code != http.StatusForbidden {
+		t.Fatalf("a cross-origin change got %d", code)
+	}
+}

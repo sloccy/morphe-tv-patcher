@@ -100,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/notify/test", s.notifyTest)
 	mux.HandleFunc("POST /api/enrollments/{id}/approve", s.approveEnrollment)
 	mux.HandleFunc("DELETE /api/enrollments/{id}", s.dismissEnrollment)
+	mux.HandleFunc("PUT /api/pairing", s.setPairing)
 	mux.HandleFunc("DELETE /api/devices/{id}/agent", s.revokeAgent)
 	mux.HandleFunc("POST /api/devices/{id}/agent/sendlog", s.agentSendLog)
 	mux.HandleFunc("GET /api/devices/{id}/agent/log", s.agentLog)
@@ -420,6 +421,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out["devices"] = devs
 	out["enrollments"] = s.Store.Enrollments(time.Now())
 	out["enroll_ttl_minutes"] = int(store.EnrollTTL / time.Minute)
+	out["pairing"] = map[string]bool{"auto": !settings.ManualPairing}
 	setRows := make([]setRow, 0, len(settings.Sets))
 	for _, set := range settings.Sets {
 		row := setRow{AppSet: set, Devices: []string{}}
@@ -1046,6 +1048,7 @@ func (s *Server) agentSendLog(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err.Error())
 		return
 	}
+	s.Store.Kick(r.PathValue("id")) // a waiting app answers within a moment
 	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
 
@@ -1066,4 +1069,21 @@ func (s *Server) dismissEnrollment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// setPairing chooses whether TVs on the network are approved by themselves (the default) or only
+// with the code the TV shows.
+func (s *Server) setPairing(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Auto bool `json:"auto"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := s.Store.SetManualPairing(!in.Auto); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	slog.Info("pairing mode changed", "automatic", in.Auto)
+	writeJSON(w, http.StatusOK, map[string]bool{"auto": in.Auto})
 }

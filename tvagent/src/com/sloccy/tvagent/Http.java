@@ -66,6 +66,24 @@ final class Http {
         }
     }
 
+    /** A GET that may be held by the server for a minute: no log, and a read timeout to match. */
+    static Reply waitGet(String url, String token, int readTimeoutMs) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(readTimeoutMs);
+            c.setUseCaches(false);
+            c.setRequestProperty("Authorization", "Bearer " + token);
+            Reply r = new Reply();
+            r.code = c.getResponseCode();
+            java.io.InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
+            r.body = in == null ? "" : readAll(in, 64 * 1024);
+            return r;
+        } finally {
+            c.disconnect();
+        }
+    }
+
     static Reply getJson(AgentLog log, String url, String token, String... headers) throws Exception {
         return request(log, "GET", url, token, null, null, headers);
     }

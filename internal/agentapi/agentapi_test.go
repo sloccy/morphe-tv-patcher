@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +18,12 @@ import (
 )
 
 type rig struct {
-	t   *testing.T
-	st  *store.Store
-	srv *Server
-	h   http.Handler
-	now time.Time
+	t      *testing.T
+	st     *store.Store
+	srv    *Server
+	h      http.Handler
+	now    time.Time
+	remote string // the address requests come from
 }
 
 func newRig(t *testing.T) *rig {
@@ -29,7 +32,11 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, st: st, now: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+	r := &rig{t: t, st: st, now: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), remote: "192.168.1.50:41000"}
+	// most tests are about the code flow; the automatic mode has its own tests below
+	if err := st.SetManualPairing(true); err != nil {
+		t.Fatal(err)
+	}
 	r.srv = &Server{Store: st, Version: "test", Now: func() time.Time { return r.now }, Interval: time.Hour,
 		TelegramToken: "tg-token", TelegramChat: "42"}
 	r.h = r.srv.Handler()
@@ -46,7 +53,7 @@ func (r *rig) do(method, path, token string, body any, hdr ...string) *httptest.
 		rd = bytes.NewReader(nil)
 	}
 	req := httptest.NewRequestWithContext(context.Background(), method, path, rd)
-	req.RemoteAddr = "192.168.1.50:41000"
+	req.RemoteAddr = r.remote
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -340,5 +347,158 @@ func TestTheManifestSaysWhenTheServerIsPreparingAndKeepsTheLastCompleteSet(t *te
 	r.st.ClearPreparing(dev.ID)
 	if m := read(); m.Preparing != nil {
 		t.Fatal("preparing stayed after it was cleared")
+	}
+}
+
+// enrollFrom is a TV at remote asking to pair; it returns what the server answered.
+func (r *rig) enrollFrom(remote, name string) (approved bool) {
+	r.t.Helper()
+	old := r.remote
+	r.remote = remote
+	defer func() { r.remote = old }()
+	w := r.do("POST", "/agent/enroll", "", enrollIn{Name: name, ABIs: []string{"armeabi-v7a"}, SDK: 34})
+	var e struct {
+		Approved bool `json:"approved"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &e)
+	return e.Approved
+}
+
+func (r *rig) automatic() {
+	r.t.Helper()
+	if err := r.st.SetManualPairing(false); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestATVOnTheNetworkPairsItselfToTheDeviceAlreadyAtItsAddressOrName(t *testing.T) {
+	r := newRig(t)
+	r.automatic()
+	bedroom, _ := r.st.AddDevice("Bedroom", "192.168.1.50")
+
+	if !r.enrollFrom("192.168.1.50:5000", "onn 4K") {
+		t.Fatal("a TV on the network was not paired by itself")
+	}
+	if _, ok := r.st.Agent(bedroom.ID); !ok {
+		t.Fatal("the existing device at that address did not get the app")
+	}
+	if n := len(r.st.Settings().Devices); n != 1 {
+		t.Fatalf("a second device was made for a TV the page already had (%d)", n)
+	}
+
+	// a new address but the same name still means the same TV
+	if !r.enrollFrom("192.168.1.77:5000", "bedroom") {
+		t.Fatal("not paired")
+	}
+	if n := len(r.st.Settings().Devices); n != 1 {
+		t.Fatalf("matching by name made another device (%d)", n)
+	}
+	// a TV nobody has heard of becomes a new device
+	if !r.enrollFrom("192.168.1.90:5000", "Den") {
+		t.Fatal("not paired")
+	}
+	if n := len(r.st.Settings().Devices); n != 2 {
+		t.Fatalf("a new TV should be a new device (%d)", n)
+	}
+}
+
+func TestTheFirstPollAfterAutomaticPairingHandsOverTheToken(t *testing.T) {
+	r := newRig(t)
+	r.automatic()
+	w := r.do("POST", "/agent/enroll", "", enrollIn{Name: "Den", ABIs: []string{"armeabi-v7a"}, SDK: 34})
+	var e struct {
+		ID       string `json:"id"`
+		Secret   string `json:"secret"`
+		Approved bool   `json:"approved"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &e)
+	if !e.Approved {
+		t.Fatalf("not approved: %s", w.Body)
+	}
+	p := r.do("GET", "/agent/enroll/"+e.ID, "", nil, "X-Enroll-Secret", e.Secret)
+	if !strings.Contains(p.Body.String(), `"approved"`) || !strings.Contains(p.Body.String(), `"token"`) {
+		t.Fatalf("the first poll should hand over the token: %s", p.Body)
+	}
+}
+
+func TestOnlyAPrivateAddressThatIsNotThisMachineIsPairedByItself(t *testing.T) {
+	r := newRig(t)
+	r.automatic()
+	for _, remote := range []string{"8.8.8.8:1000", "127.0.0.1:1000", "[::1]:1000"} {
+		if r.enrollFrom(remote, "Stranger") {
+			t.Errorf("%s was paired without its code", remote)
+		}
+	}
+	if n := len(r.st.Settings().Devices); n != 0 {
+		t.Fatalf("%d devices were made for requests that should have needed the code", n)
+	}
+}
+
+func TestPairingByItselfStopsAfterAFewAnHourAndManualModeTurnsItOff(t *testing.T) {
+	r := newRig(t)
+	r.automatic()
+	for i := 1; i <= 5; i++ {
+		if !r.enrollFrom(fmt.Sprintf("192.168.1.%d:1", 100+i), fmt.Sprintf("TV %d", i)) {
+			t.Fatalf("TV %d should have been paired by itself", i)
+		}
+	}
+	if r.enrollFrom("192.168.1.120:1", "TV 6") {
+		t.Fatal("the sixth in an hour must fall back to the code")
+	}
+	r.now = r.now.Add(61 * time.Minute)
+	if !r.enrollFrom("192.168.1.121:1", "TV 7") {
+		t.Fatal("after an hour another may pair itself")
+	}
+	if err := r.st.SetManualPairing(true); err != nil {
+		t.Fatal(err)
+	}
+	if r.enrollFrom("192.168.1.122:1", "TV 8") {
+		t.Fatal("manual pairing must turn automatic approval off")
+	}
+}
+
+func TestAWaitingAppIsToldAsSoonAsSomethingChangesAndOtherwiseGetsNothing(t *testing.T) {
+	r := newRig(t)
+	r.srv.WaitFor = 80 * time.Millisecond
+	dev, tok := r.pair()
+	type waitOut struct {
+		Kick    int  `json:"kick"`
+		Changed bool `json:"changed"`
+	}
+	ask := func(since int) waitOut {
+		var o waitOut
+		_ = json.Unmarshal(r.do("GET", "/agent/wait?since="+strconv.Itoa(since), tok, nil).Body.Bytes(), &o)
+		return o
+	}
+	if o := ask(0); o.Changed {
+		t.Fatalf("nothing happened but it says changed: %+v", o)
+	}
+	r.st.Kick(dev.ID)
+	if o := ask(0); !o.Changed || o.Kick != 1 {
+		t.Fatalf("after a kick: %+v", o)
+	}
+	// publishing a set wakes a waiter that is already waiting
+	r.srv.WaitFor = 5 * time.Second
+	got := make(chan waitOut, 1)
+	go func() { got <- ask(1) }()
+	time.Sleep(50 * time.Millisecond)
+	if err := r.st.SetDesiredBatch(dev.ID, map[string]store.Desired{"com.a.one": {APKVersion: "1", ContentID: "1:a", File: "/a", SHA256: "aa"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case o := <-got:
+		if !o.Changed || o.Kick != 2 {
+			t.Fatalf("publishing a set: %+v", o)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("publishing a set did not wake the waiting app")
+	}
+	// the server restarted: its counter is back to zero, below what the app has seen
+	r.st.Kick(dev.ID)
+	if o := ask(99); !o.Changed || o.Kick == 99 {
+		t.Fatalf("a counter that went backwards must read as changed: %+v", o)
+	}
+	if w := r.do("GET", "/agent/wait?since=0", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wait without a token gave %d", w.Code)
 	}
 }

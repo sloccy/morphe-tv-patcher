@@ -12,5 +12,6 @@ public final class BootReceiver extends BroadcastReceiver {
         if (!prefs.paired()) return;
         Scheduler.schedule(c, prefs);
         Scheduler.now(c, Scheduler.NOW, 0);
+        KeepAliveService.start(c);
     }
 }

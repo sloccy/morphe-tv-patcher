@@ -689,6 +689,13 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 			r.Store.ClearPreparing(id)
 		}
 	}()
+	defer func() { // Run now: every TV in it looks again, even one with nothing new to install
+		if o.Manual || o.Force {
+			for id := range remaining {
+				r.Store.Kick(id)
+			}
+		}
+	}()
 	finished := func(k appKey) {
 		for _, c := range byApp[k] {
 			if c.agent {

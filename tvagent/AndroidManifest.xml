@@ -19,6 +19,12 @@
     <!-- see which of the apps it manages are installed: their names are not known in advance -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- see which app is in front, so that one is never updated while you are in it (granted in Settings) -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- stay connected to the server to hear about updates at once -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- lets a check run while the TV is in standby -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -62,6 +68,15 @@
         <receiver
             android:name=".ResultReceiver"
             android:exported="false" />
+
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps one request open to the user's own TV Patcher server so an update that is ready is installed at once" />
+        </service>
 
         <service
             android:name=".CheckJob"

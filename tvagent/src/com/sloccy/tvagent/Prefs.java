@@ -49,6 +49,9 @@ final class Prefs {
         return getInt("playing_server", 0) == 1;
     }
 
+    /** Whether the app keeps a connection open to hear about updates at once (default yes). */
+    boolean keepAlive() { return getInt("keepalive_off", 0) == 0; }
+
     boolean telegramOn() { return getInt("telegram_off", 0) == 0; }
     boolean notifySuccess() { return getInt("notify_success_off", 0) == 0; }
 

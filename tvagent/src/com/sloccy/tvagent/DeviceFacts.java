@@ -1,5 +1,7 @@
 package com.sloccy.tvagent;
 
+import android.app.AppOpsManager;
+import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -68,6 +70,12 @@ final class DeviceFacts {
         } catch (Exception ignored) { /* not available */ }
         b.append("may install apps: ").append(c.getPackageManager().canRequestPackageInstalls()).append('\n');
         b.append("playing now: ").append(playing(c)).append('\n');
+        boolean usage = usageAccess(c);
+        b.append("usage access: ").append(usage).append(usage ? ", app in front: " + foregroundPackage(c) : " (updates wait while anything plays)").append('\n');
+        b.append("unused-app hibernation exempt: ").append(hibernationExempt(c)).append('\n');
+        b.append("kept connected to the server: ").append(prefs.keepAlive()).append(", last answer ")
+                .append(prefs.getLong("keepalive_ok_at", 0) == 0 ? "never" : ((System.currentTimeMillis() - prefs.getLong("keepalive_ok_at", 0)) / 1000) + " s ago")
+                .append(", errors in a row: ").append(prefs.getInt("keepalive_errors", 0)).append('\n');
         b.append("network: ").append(network(c)).append('\n');
         return b.toString();
     }
@@ -109,6 +117,67 @@ final class DeviceFacts {
     static boolean batteryExempt(Context c) {
         PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
         return pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName());
+    }
+
+    /** Whether the person has given this app "Usage access", which is what lets it see the app in front. */
+    static boolean usageAccess(Context c) {
+        try {
+            AppOpsManager ops = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+            return ops != null && ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
+                    c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean screenOn(Context c) {
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isInteractive();
+    }
+
+    /**
+     * The package whose screen is in front right now, or null (nothing, or the TV is off). Read from
+     * the last quarter hour of usage events: the app whose last event is "resumed", unless it was
+     * paused or stopped after that or the screen went off. Needs usage access.
+     */
+    static String foregroundPackage(Context c) {
+        try {
+            UsageStatsManager u = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (u == null) return null;
+            long end = System.currentTimeMillis();
+            UsageEvents events = u.queryEvents(end - 15 * 60_000L, end);
+            UsageEvents.Event e = new UsageEvents.Event();
+            String front = null;
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e);
+                switch (e.getEventType()) {
+                    case UsageEvents.Event.ACTIVITY_RESUMED:
+                        front = e.getPackageName();
+                        break;
+                    case UsageEvents.Event.ACTIVITY_PAUSED:
+                    case UsageEvents.Event.ACTIVITY_STOPPED:
+                        if (e.getPackageName().equals(front)) front = null;
+                        break;
+                    case UsageEvents.Event.SCREEN_NON_INTERACTIVE:
+                        front = null;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            return front;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /** Android may pause an app nobody opens for months (hibernation). True when this one is exempt. */
+    static boolean hibernationExempt(Context c) {
+        try {
+            return c.getPackageManager().isAutoRevokeWhitelisted();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     static boolean canInstall(Context c) {

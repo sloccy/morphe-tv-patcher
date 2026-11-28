@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Source is a GitHub repository that publishes Morphe patch bundles (.mpp release assets).
@@ -142,6 +143,9 @@ type Settings struct {
 	Sets          []AppSet            `json:"sets,omitempty"`
 	Devices       []Device            `json:"devices"`
 	Overrides     map[string]Override `json:"overrides,omitempty"`
+	// ManualPairing turns off approving TVs by themselves: every pairing then needs its code typed on
+	// the page. The zero value (automatic) is the default, so existing settings files get it.
+	ManualPairing bool `json:"manual_pairing,omitempty"`
 }
 
 // AppState is what we remember about an app across all devices.
@@ -212,6 +216,9 @@ type Store struct {
 	agents      agentFile
 	enrollments map[string]*Enrollment
 	preparing   map[string]Prep
+	autoPaired  []time.Time // when TVs were last approved by themselves, for the hourly cap
+	kicks       map[string]int
+	kickCh      map[string]chan struct{}
 }
 
 // Open loads (or starts empty) the files in dir.
@@ -219,7 +226,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, ports: map[string]int{}, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}}
+	s := &Store{dir: dir, ports: map[string]int{}, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}, kicks: map[string]int{}, kickCh: map[string]chan struct{}{}}
 	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state, "adb_ports.json": &s.ports,
 		"agents.json": &s.agents} {
 		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // our own data directory
@@ -290,7 +297,7 @@ func ValidPackage(p string) bool { return len(p) <= 200 && packageRE.MatchString
 func (s *Store) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Settings{Overrides: map[string]Override{}, SourcesSeeded: s.settings.SourcesSeeded}
+	out := Settings{Overrides: map[string]Override{}, SourcesSeeded: s.settings.SourcesSeeded, ManualPairing: s.settings.ManualPairing}
 	out.Sources = append([]Source{}, s.settings.Sources...)
 	for _, d := range s.settings.Devices {
 		d.Apps = append([]AppChoice{}, d.Apps...)
