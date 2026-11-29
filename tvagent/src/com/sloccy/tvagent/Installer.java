@@ -133,7 +133,8 @@ final class Installer {
     private static String labelOf(Context c, File apk, String pkg) {
         try {
             android.content.pm.PackageManager pm = c.getPackageManager();
-            android.content.pm.PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), 0);
+            // a path that is not a file (an uninstall has none) must not be asked: Android answers with the bare package name
+            android.content.pm.PackageInfo info = apk.isFile() ? pm.getPackageArchiveInfo(apk.getPath(), 0) : null;
             if (info != null && info.applicationInfo != null) {
                 info.applicationInfo.sourceDir = apk.getPath();
                 info.applicationInfo.publicSourceDir = apk.getPath();
