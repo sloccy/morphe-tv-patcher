@@ -196,8 +196,8 @@ final class DeviceFacts {
         try {
             AppOpsManager ops = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
             mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), c.getPackageName());
-        } catch (Exception ignored) {
-            // an Android that does not know the check
+        } catch (Exception e) {
+            Puppet.line("could not read the restricted-settings state: " + e);
         }
         return PuppetRules.restricted(Build.VERSION.SDK_INT, mode);
     }

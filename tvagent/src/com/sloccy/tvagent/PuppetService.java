@@ -25,7 +25,7 @@ import java.util.List;
  */
 public final class PuppetService extends AccessibilityService {
     private static PuppetService instance;
-    private static final long STEP_TIMEOUT_MS = 30_000L;
+    private static final long STEP_TIMEOUT_MS = 25_000L; // one way of reaching a setting gets this long
     private static final long SCREEN_OPEN_MS = 3_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -285,6 +285,18 @@ public final class PuppetService extends AccessibilityService {
             return;
         }
         main.postDelayed(this::checkOpened, SCREEN_OPEN_MS);
+        final int mine = attemptNo;
+        final int task = qi;
+        main.postDelayed(() -> { // a way that has not got there in time is given up on, so a screen that goes nowhere cannot hold things up
+            try {
+                if (queue != null && qi == task && attemptNo == mine && qi < queue.size() && !queue.get(qi).granted.test(this)) {
+                    Puppet.line("  that way did not get there in " + STEP_TIMEOUT_MS / 1000 + " s, trying another");
+                    openNextAttempt();
+                }
+            } catch (Throwable t) {
+                Puppet.line("watchdog failed: " + t);
+            }
+        }, STEP_TIMEOUT_MS);
     }
 
     /** A screen that opens shows up as a settings window; one that does not gets the next way. */
@@ -305,10 +317,6 @@ public final class PuppetService extends AccessibilityService {
         long now = System.currentTimeMillis();
         if (a.granted.test(this)) {
             endTask("on", true);
-            return;
-        }
-        if (now - taskStart > STEP_TIMEOUT_MS) {
-            endTask("timed out after " + STEP_TIMEOUT_MS / 1000 + " s", false);
             return;
         }
         SettingsMap.Attempt at = attempts.get(attemptNo);

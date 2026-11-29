@@ -103,10 +103,6 @@ final class SettingsMap {
             out.add(new Attempt(cn.getShortClassName().replaceFirst("^.*\\.", ""),
                     new Intent().setComponent(cn).setData(me).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName())));
         }
-        if (!a.key.equals("appinfo")) {
-            Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me);
-            if (resolves(c, info)) out.add(new Attempt("the app's info page", info));
-        }
         if (a.nav != null) {
             // special accesses live under Apps -> Special app access, not under the app itself: from the Apps page it is one step in
             Intent apps = new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
@@ -119,6 +115,12 @@ final class SettingsMap {
                 if (forPuppet) out.add(new Attempt("clicking through the Settings menus", home, a.nav));
                 else out.add(new Attempt("Settings (follow the path shown)", home));
             }
+        }
+        // the app's own info page comes last, and only for a person: the special accesses are not on it, so there is
+        // nothing there for the puppeteer to switch
+        if (!forPuppet && !a.key.equals("appinfo")) {
+            Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me);
+            if (resolves(c, info)) out.add(new Attempt("the app's info page", info));
         }
         return out;
     }
