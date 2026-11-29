@@ -1,0 +1,95 @@
+package agentapi
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// The puppeteer in the TV app may press buttons in other apps' windows. What it is allowed to press
+// is decided by tvagent/.../PuppetRules.java, plain Java with no Android types, so the safety rules
+// are checked here by running it with a handful of windows.
+func TestThePuppeteersClickRules(t *testing.T) {
+	javaBin, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("no java")
+	}
+	out, _ := exec.CommandContext(context.Background(), javaBin, "--version").CombinedOutput() //nolint:gosec // java found on PATH, for a test
+	major := 0
+	if m := regexp.MustCompile(`\b(\d+)[.\s]`).FindStringSubmatch(string(out)); len(m) == 2 {
+		major, _ = strconv.Atoi(m[1])
+	}
+	if major < 22 {
+		t.Skip("running several source files needs Java 22 or newer")
+	}
+	src, err := os.ReadFile("../../tvagent/src/com/sloccy/tvagent/PuppetRules.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	java := regexp.MustCompile(`(?m)^package .*\n`).ReplaceAllString(string(src), "")
+	if err := os.WriteFile(filepath.Join(dir, "PuppetRules.java"), []byte(java), 0o600); err != nil { //nolint:gosec // a temp dir
+		t.Fatal(err)
+	}
+	const main = `import java.util.*;
+public class Main {
+  static List<String> L(String... s) { return Arrays.asList(s); }
+  static void p(String name, Object v) { System.out.println(name + "=" + v); }
+  public static void main(String[] a) {
+    String PI = "com.google.android.packageinstaller";
+    PuppetRules.Expect up = new PuppetRules.Expect("install", "com.netflix.ninja", "Netflix", 1000);
+    p("update_named", PuppetRules.pickButton(up, 500, PI, L("Do you want to update Netflix?"), L("Cancel", "Update"), L(PI + ":id/cancel_button", PI + ":id/ok_button")));
+    p("other_app", PuppetRules.pickButton(up, 500, PI, L("Do you want to update Prime Video?"), L("Cancel", "Update"), L(PI + ":id/cancel_button", PI + ":id/ok_button")));
+    p("expired", PuppetRules.pickButton(up, 2000, PI, L("Do you want to update Netflix?"), L("Cancel", "Update"), L("", "")));
+    p("not_an_installer_window", PuppetRules.pickButton(up, 500, "com.netflix.ninja", L("Netflix"), L("Cancel", "Update"), L("", "")));
+    p("no_expectation", PuppetRules.pickButton(null, 500, PI, L("Do you want to update Netflix?"), L("Cancel", "Update"), L("", "")));
+    p("open_is_never_pressed", PuppetRules.pickButton(up, 500, PI, L("Netflix installed"), L("Done", "Open"), L("", "")));
+    p("play_protect_by_package", PuppetRules.pickButton(up, 500, "com.google.android.gms", L("Scan com.netflix.ninja?"), L("Don't install", "Install anyway"), L("", "")));
+    p("dont_install_is_never_pressed", PuppetRules.pickButton(up, 500, "com.google.android.gms", L("Netflix"), L("Don't install", "More details"), L("", "")));
+    PuppetRules.Expect un = new PuppetRules.Expect("uninstall", "com.netflix.ninja", "Netflix", 1000);
+    p("uninstall_ok", PuppetRules.pickButton(un, 500, PI, L("Do you want to uninstall Netflix?"), L("Cancel", "OK"), L(PI + ":id/cancel_button", "android:id/button1")));
+    p("uninstall_does_not_press_update", PuppetRules.pickButton(un, 500, PI, L("Netflix"), L("Cancel", "Update"), L("", "")));
+    p("positive_id_but_cancel_text", PuppetRules.pickButton(up, 500, PI, L("Netflix"), L("Cancel"), L("android:id/button1")));
+    p("tiny_label_does_not_match_everything", PuppetRules.pickButton(new PuppetRules.Expect("install", "", "a", 1000), 500, PI, L("Do you want to install a bank app?"), L("Install"), L("")));
+    p("row", PuppetRules.pickRow(L("Chrome", "TV Patcher", "YouTube"), "tv patcher"));
+    p("no_row", PuppetRules.pickRow(L("Chrome", "YouTube"), "TV Patcher"));
+    p("switch_off", PuppetRules.pickSwitchOff(Arrays.asList(false, true, true), Arrays.asList(false, true, false)));
+    p("no_switch_off", PuppetRules.pickSwitchOff(Arrays.asList(true, true), Arrays.asList(true, true)));
+    p("battery_choice", PuppetRules.pickUnrestricted(L("Optimize", "Don’t optimize")));
+    p("readable_installer", PuppetRules.readable(PI));
+    p("readable_netflix", PuppetRules.readable("com.netflix.ninja"));
+    p("readable_tv_settings", PuppetRules.readable("com.android.tv.settings"));
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "Main.java"), []byte(main), 0o600); err != nil { //nolint:gosec // a temp dir
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(context.Background(), javaBin, "Main.java") //nolint:gosec // our own test program
+	cmd.Dir = dir
+	got, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("java: %v\n%s", err, got)
+	}
+	want := map[string]string{
+		"update_named": "1", "other_app": "-1", "expired": "-1", "not_an_installer_window": "-1", "no_expectation": "-1",
+		"open_is_never_pressed": "-1", "play_protect_by_package": "1", "dont_install_is_never_pressed": "-1",
+		"uninstall_ok": "1", "uninstall_does_not_press_update": "-1", "positive_id_but_cancel_text": "-1",
+		"tiny_label_does_not_match_everything": "-1", "row": "1", "no_row": "-1", "switch_off": "2", "no_switch_off": "-1",
+		"battery_choice": "1", "readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
+	}
+	seen := map[string]string{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(got)), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		seen[k] = v
+	}
+	for k, w := range want {
+		if seen[k] != w {
+			t.Errorf("%s = %q, want %q", k, seen[k], w)
+		}
+	}
+}

@@ -95,6 +95,7 @@ final class Installer {
         p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         int session = pi.createSession(p);
         int token = TOKENS.incrementAndGet();
+        Puppet.expect("install", pkg, labelOf(c, apk, pkg));
         Wait w = new Wait(launcher, log, session);
         WAITING.put(token, w);
         log.line("install session " + session + " for " + pkg + ": " + apk.length() + " bytes, user action not required, token " + token);
@@ -111,6 +112,23 @@ final class Installer {
             return await(w, token, pi);
         } finally {
             WAITING.remove(token);
+            Puppet.clear();
+        }
+    }
+
+    /** What the system calls the app in its dialogs: the label of the file being installed, else of the installed app. */
+    private static String labelOf(Context c, File apk, String pkg) {
+        try {
+            android.content.pm.PackageManager pm = c.getPackageManager();
+            android.content.pm.PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), 0);
+            if (info != null && info.applicationInfo != null) {
+                info.applicationInfo.sourceDir = apk.getPath();
+                info.applicationInfo.publicSourceDir = apk.getPath();
+                return info.applicationInfo.loadLabel(pm).toString();
+            }
+            return pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception e) {
+            return pkg;
         }
     }
 
@@ -121,11 +139,13 @@ final class Installer {
         Wait w = new Wait(launcher, log, -1);
         WAITING.put(token, w);
         log.line("uninstalling " + pkg + ", token " + token);
+        Puppet.expect("uninstall", pkg, labelOf(c, new File(""), pkg));
         try {
             pi.uninstall(pkg, callback(c, token).getIntentSender());
             return await(w, token, pi);
         } finally {
             WAITING.remove(token);
+            Puppet.clear();
         }
     }
 

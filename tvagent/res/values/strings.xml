@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="puppet_label">TV Patcher</string>
+    <string name="puppet_description">Lets TV Patcher press the install and uninstall confirmations for the updates it starts itself, and switch on its own settings. It only reads the system installer and Settings screens, and only while it is doing that.</string>
+</resources>

@@ -78,6 +78,21 @@
             android:name=".ResultReceiver"
             android:exported="false" />
 
+        <!-- Operates the TV for the app: presses the installer's confirmation for installs the app
+             started and switches on its own settings. Switched on by hand in Accessibility settings. -->
+        <service
+            android:name=".PuppetService"
+            android:exported="true"
+            android:label="@string/puppet_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
+        </service>
+
         <service
             android:name=".KeepAliveService"
             android:exported="false"

@@ -71,6 +71,7 @@ final class DeviceFacts {
         b.append("may install apps: ").append(c.getPackageManager().canRequestPackageInstalls()).append('\n');
         b.append("playing now: ").append(playing(c)).append('\n');
         boolean usage = usageAccess(c);
+        b.append("puppeteer (accessibility service): ").append(Puppet.connected ? "running, app in front: " + Puppet.front : "off").append('\n');
         b.append("usage access: ").append(usage).append(usage ? ", app in front: " + foregroundPackage(c) : " (updates wait while anything plays)").append('\n');
         b.append("unused-app hibernation exempt: ").append(hibernationExempt(c)).append('\n');
         b.append("access: install apps ").append(canInstall(c)).append(", usage ").append(usage)
@@ -81,6 +82,7 @@ final class DeviceFacts {
                 .append(prefs.getLong("keepalive_ok_at", 0) == 0 ? "never" : ((System.currentTimeMillis() - prefs.getLong("keepalive_ok_at", 0)) / 1000) + " s ago")
                 .append(", errors in a row: ").append(prefs.getInt("keepalive_errors", 0)).append('\n');
         b.append("network: ").append(network(c)).append('\n');
+        b.append(SettingsMap.describe(c, false));
         return b.toString();
     }
 
@@ -145,6 +147,7 @@ final class DeviceFacts {
      * paused or stopped after that or the screen went off. Needs usage access.
      */
     static String foregroundPackage(Context c) {
+        if (Puppet.connected) return Puppet.front; // the accessibility service sees every window change
         try {
             UsageStatsManager u = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
             if (u == null) return null;

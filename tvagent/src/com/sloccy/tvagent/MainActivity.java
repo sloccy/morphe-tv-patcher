@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -60,6 +61,9 @@ public final class MainActivity extends Activity {
     private LinearLayout homePending;
     private TextView homePendingText;
     private Button homeConfirm;
+    private ScrollView appsScroll;     // the list on the right of the home screen; null when the page stacks
+    private final List<Button> homeButtons = new ArrayList<>();
+    private Button lastLeft;           // the button D-pad left returns to
     private String homeSig = "";
     private String appsSig = "";
 
@@ -101,6 +105,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        checkLaunch();
         refreshLabels(); // a permission may have been granted on the screen we just came back from
         ui.postDelayed(tick, 1000);
     }
@@ -149,18 +154,45 @@ public final class MainActivity extends Activity {
         screen = s;
         labels.clear();
         homeMain = null;
+        appsScroll = null;
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Ui.BG);
         sv.setFillViewport(true);
-        LinearLayout outer = new LinearLayout(this);
+        sv.setVerticalScrollBarEnabled(false);
+        Ui.noClip(sv);
+        LinearLayout outer = Ui.noClip(new LinearLayout(this));
         outer.setGravity(Gravity.CENTER_HORIZONTAL);
         page = Ui.column(this);
         int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(96), dp(1180));
-        page.setPadding(0, dp(36), 0, dp(40));
+        page.setPadding(dp(12), dp(36), dp(12), dp(40));
         outer.addView(page, new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT));
         sv.addView(outer, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(sv);
+        page.addView(header(title, subtitle));
+        space(24);
+    }
 
+    /**
+     * A screen that does not scroll as a whole, for the home screen: the page is as tall as the TV,
+     * so parts of it (the apps list) can scroll on their own while the rest stays where it is.
+     */
+    private void fixedScreen(Screen s, String title, String subtitle) {
+        screen = s;
+        labels.clear();
+        homeMain = null;
+        LinearLayout root = Ui.noClip(new LinearLayout(this));
+        root.setBackgroundColor(Ui.BG);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        page = Ui.column(this);
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(96), dp(1180));
+        page.setPadding(dp(12), dp(36), dp(12), dp(28));
+        root.addView(page, new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        page.addView(header(title, subtitle));
+        space(24);
+    }
+
+    private View header(String title, String subtitle) {
         LinearLayout head = Ui.row(this);
         TextView mark = Ui.text(this, "↑", 30, Color.WHITE, true);
         mark.setGravity(Gravity.CENTER);
@@ -171,8 +203,7 @@ public final class MainActivity extends Activity {
         titles.addView(Ui.text(this, title, 32, Ui.FG, true));
         if (subtitle != null && !subtitle.isEmpty()) titles.addView(Ui.text(this, subtitle, 18, Ui.MUTED, false));
         head.addView(titles);
-        page.addView(head);
-        space(24);
+        return head;
     }
 
     private TextView text(String s, int sp, int color, boolean bold) {
@@ -242,139 +273,101 @@ public final class MainActivity extends Activity {
         return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(ms));
     }
 
-    // ---- permissions ----
+    // ---- permissions and access ----
 
-    private Intent installIntent() {
-        return new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+    private Accesses.Access launching; // the access whose screen was just opened, until we know it stayed open
+    private List<SettingsMap.Attempt> tries;
+    private int tryNo;
+    private long launchedAt;
+
+    /**
+     * Opens the Android screen for an access. TV firmware often has a screen for the standard intent
+     * that closes the moment it opens, so if the app is back in front within a moment the next way
+     * is tried (the other standard screen, then what this TV was found to have, then App info), and
+     * the way that worked is remembered.
+     */
+    private void openAccess(Accesses.Access a) {
+        if (a.key.equals("notifications") && Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
+            return;
+        }
+        tries = SettingsMap.attempts(this, a);
+        if (tries.isEmpty()) {
+            toast(a.name + ": this TV has no screen for it.");
+            return;
+        }
+        launching = a;
+        int remembered = prefs.getInt("open_" + a.key, 0);
+        launchFrom(remembered < tries.size() ? remembered : 0);
     }
 
-    private Intent batteryIntent() {
-        return new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
+    private void launchFrom(int from) {
+        for (int i = from; i < tries.size(); i++) {
+            try {
+                startActivity(tries.get(i).intent);
+                tryNo = i;
+                launchedAt = SystemClock.elapsedRealtime();
+                log.line("opened " + launching.name + " via " + tries.get(i).how);
+                return;
+            } catch (Exception e) {
+                log.line("could not open " + launching.name + " via " + tries.get(i).how + ": " + e);
+            }
+        }
+        toast(launching.name + ": none of this TV's screens would open.");
+        launching = null;
     }
 
-    /** Most TVs (Google TV included) have no screen for this, and a button that goes nowhere is worse than none. */
-    private boolean batteryDialogExists() {
-        return batteryIntent().resolveActivity(getPackageManager()) != null;
-    }
-
-    private boolean batteryExempt() {
-        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
-    }
-
-    private void openInstallSetting() {
-        try {
-            startActivity(installIntent());
-        } catch (Exception e) {
-            toast("This TV has no such screen. Look in Settings → Apps → Special app access → Install unknown apps.");
+    private void checkLaunch() {
+        if (launching == null) return;
+        if (SystemClock.elapsedRealtime() - launchedAt < 800) {
+            String how = tries.get(tryNo).how;
+            log.line(launching.name + " via " + how + " closed by itself");
+            if (tryNo + 1 < tries.size()) {
+                toast(launching.name + ": that screen closed by itself, trying another way");
+                launchFrom(tryNo + 1);
+            } else {
+                toast(launching.name + ": this TV has no screen that stays open for it.");
+                launching = null;
+            }
+        } else {
+            prefs.putInt("open_" + launching.key, tryNo);
+            launching = null;
         }
     }
 
-    private void askBattery() {
-        try {
-            startActivity(batteryIntent());
-        } catch (Exception e) {
-            toast("This TV has no such setting.");
-            log.line("battery optimisation screen not available: " + e);
-        }
+    private void accessRow(Accesses.Access a) {
+        row(() -> (a.granted.test(this) ? "✓  " : "") + a.name + (a.granted.test(this) ? "" : "  (off)") + "   — " + a.why, () -> openAccess(a));
     }
 
-    private Intent usageIntent() {
-        return new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + getPackageName()));
-    }
-
-    private Intent hibernationIntent() {
-        return new Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, Uri.parse("package:" + getPackageName()));
-    }
-
-    private boolean canResolve(Intent i) {
-        return i.resolveActivity(getPackageManager()) != null;
-    }
-
-    private void open(Intent i, String missing) {
-        try {
-            startActivity(i);
-        } catch (Exception e) {
-            toast(missing);
-        }
-    }
-
-    /** The permission rows, shared by the wizard and the settings. */
+    /** The accesses that matter most, shared by the wizard and the settings. */
     private void permissionRows() {
-        row(() -> DeviceFacts.canInstall(this) ? "✓  Installing apps is allowed" : "Allow installing apps  (not allowed yet)", this::openInstallSetting);
-        if (canResolve(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) {
-            row(() -> DeviceFacts.usageAccess(this) ? "✓  Knows which app you are using, and never updates that one"
-                    : "Allow usage access  (so only the app you are using waits for its update)", () -> {
-                // the page for this app where there is one, the general list where there is not
-                if (canResolve(usageIntent())) open(usageIntent(), "This TV has no such screen.");
-                else open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS), "This TV has no such screen.");
-            });
-        } else {
-            text("Usage access: this TV has no setting for it, so updates wait while anything is playing.", 16, Ui.MUTED, false);
-        }
-        if (canResolve(hibernationIntent()) && !DeviceFacts.hibernationExempt(this)) {
-            row(() -> DeviceFacts.hibernationExempt(this) ? "✓  Android will not pause TV Patcher when unused"
-                    : "Stop Android pausing TV Patcher when unused", () -> open(hibernationIntent(), "This TV has no such screen."));
-        }
-        if (batteryDialogExists()) {
-            row(() -> batteryExempt() ? "✓  Background checks are allowed" : "Allow background checks  (they may be delayed while the TV is off)", this::askBattery);
-        } else {
-            text("Background checks: this TV has no setting for it, and does not need one. Checks run on a schedule; "
-                    + "if one is ever late the log says so.", 16, Ui.MUTED, false);
+        for (String k : new String[]{"puppet", "install", "usage", "battery", "hibernation"}) {
+            Accesses.Access a = Accesses.byKey(this, k);
+            if (a != null) accessRow(a);
         }
     }
 
     // ---- every access the app could use ----
 
-    /**
-     * One row for a setting the app can use. Shown as a button only when this TV has a screen for it
-     * (TVs lack many of Android's phone settings pages); otherwise a muted line says so. The label
-     * follows the state, so it is right again when the person comes back from the screen.
-     */
-    private void access(String name, String why, Supplier<Boolean> granted, Intent... screens) {
-        Intent target = null;
-        for (Intent i : screens) {
-            if (canResolve(i)) {
-                target = i;
-                break;
-            }
-        }
-        if (target == null) {
-            text(name + ": this TV has no screen for it. " + why, 16, Ui.MUTED, false);
-            return;
-        }
-        final Intent go = target;
-        row(() -> (granted.get() ? "✓  " : "") + name + (granted.get() ? "" : "  (off)") + "   — " + why,
-                () -> open(go, "This TV has no such screen."));
-    }
-
     private void showAccess() {
-        screen(Screen.ACCESS, "Permissions and access", "Everything TV Patcher can use. None of it is required, and each only appears if this TV has the screen.");
-        String pkg = getPackageName();
-        Uri me = Uri.parse("package:" + pkg);
-        access("Install apps", "needed to install the updates", () -> DeviceFacts.canInstall(this),
-                new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, me));
-        access("Usage access", "lets it see which app is in front, so that one is not updated while you are in it",
-                () -> DeviceFacts.usageAccess(this), new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, me), new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-        access("Battery optimisation", "lets checks run while the TV rests", this::batteryExempt,
-                new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, me), new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-        access("Keep when unused", "stops Android pausing the app if nobody opens it for months",
-                () -> DeviceFacts.hibernationExempt(this), new Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, me));
-        access("Notifications", "the small “waiting for updates” notice", () -> DeviceFacts.notificationsAllowed(this),
-                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg));
-        access("Display over other apps", "lets it show a confirmation on top of whatever is on screen",
-                () -> DeviceFacts.canDrawOverlays(this), new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me));
-        access("Exact alarms", "wakes a resting TV on time for its check", () -> DeviceFacts.canScheduleExactAlarms(this),
-                new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, me));
-        access("Modify system settings", "for a future setting that needs it", () -> DeviceFacts.canWriteSettings(this),
-                new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, me));
-        access("Unrestricted data", "keeps Data Saver from blocking checks in the background", () -> DeviceFacts.backgroundDataAllowed(this),
-                new Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, me));
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            row(() -> "Ask to show notifications", () -> requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1));
+        screen(Screen.ACCESS, "Permissions and access", "Everything TV Patcher can use. Each row opens Android's own screen for it, trying every way this TV has.");
+        boolean puppet = Puppet.connected;
+        if (puppet) {
+            button("Switch everything on by itself", true, () -> {
+                List<String> keys = new ArrayList<>();
+                for (Accesses.Access a : Accesses.all(this)) if (a.puppetable) keys.add(a.key);
+                if (PuppetService.grant(this, keys)) toast("Working through the settings screens. It comes back here when it is done.");
+                else toast("Switch on “Operate the TV for you” first.");
+            });
+        } else {
+            text("Switch on “Operate the TV for you” (the first row) and TV Patcher can press the install confirmations and switch on "
+                    + "its own settings by itself. It only reads the installer and Settings screens, and only while doing that.", 17, Ui.MUTED, false);
         }
-        access("App info", "Android's own page for this app, where every other switch lives", () -> true,
-                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me));
+        String report = prefs.get("grant_report");
+        if (!report.isEmpty()) text("Last run:\n" + report, 16, Ui.MUTED, false);
+        space(6);
+        for (Accesses.Access a : Accesses.all(this)) accessRow(a);
         space(8);
         button("Back", true, this::showSettings);
         focusFirst();
@@ -586,20 +579,23 @@ public final class MainActivity extends Activity {
     // ---- home ----
 
     private void showHome() {
-        screen(Screen.HOME, "TV Patcher", prefs.get("name") + "  ·  " + prefs.server());
+        String sub = prefs.get("name") + "  ·  " + prefs.server();
         boolean wide = getResources().getConfiguration().screenWidthDp >= 900;
-        LinearLayout cols = new LinearLayout(this);
-        cols.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        page.addView(cols, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout body;
+        if (wide) {
+            fixedScreen(Screen.HOME, "TV Patcher", sub);
+            body = Ui.row(this);
+            body.setGravity(Gravity.TOP);
+            page.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        } else {
+            screen(Screen.HOME, "TV Patcher", sub);
+            body = Ui.column(this);
+            page.addView(body);
+        }
 
         LinearLayout left = Ui.column(this);
-        LinearLayout right = Ui.column(this);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(wide ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 5f);
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(wide ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6f);
-        if (wide) rp.leftMargin = dp(28);
-        else rp.topMargin = dp(20);
-        cols.addView(left, lp);
-        cols.addView(right, rp);
+        body.addView(left, wide ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout status = Ui.card(this);
         status.addView(Ui.sectionTitle(this, "Status"));
@@ -619,24 +615,73 @@ public final class MainActivity extends Activity {
         homePending.setVisibility(View.GONE);
         left.addView(homePending, Ui.gap(this, 14));
 
+        homeButtons.clear();
         homeConfirm = Ui.button(this, "Confirm", true, () -> background("confirm pending", true, launcher));
         homeConfirm.setVisibility(View.GONE);
-        left.addView(homeConfirm, Ui.gap(this, 14));
         Button check = Ui.button(this, "Check now", true, () -> background("manual (Check now)", true, null));
-        left.addView(check, Ui.gap(this, 14));
-        left.addView(Ui.button(this, "Settings", false, this::showSettings), Ui.gap(this, 10));
-        left.addView(Ui.button(this, "Logs", false, this::showLogs), Ui.gap(this, 10));
+        Button settings = Ui.button(this, "Settings", false, this::showSettings);
+        Button logs = Ui.button(this, "Logs", false, this::showLogs);
+        for (Button b : new Button[]{homeConfirm, check, settings, logs}) {
+            b.setId(View.generateViewId());
+            homeButtons.add(b);
+            final Button self = b;
+            Ui.focusGrows(b, () -> {
+                lastLeft = self; // D-pad left from the list comes back to the button it left from
+                pointListAtLeft();
+            });
+            left.addView(b, Ui.gap(this, b == homeConfirm || b == check ? 14 : 10));
+        }
+        lastLeft = check;
 
         LinearLayout apps = Ui.card(this);
         apps.addView(Ui.sectionTitle(this, "Apps"));
         homeApps = Ui.column(this);
         apps.addView(homeApps);
-        right.addView(apps);
+        if (wide) {
+            // its own scroll view: it scrolls while the buttons stay where they are, and its scrollbar
+            // shows only while the list has focus
+            appsScroll = Ui.noClip(new ScrollView(this));
+            appsScroll.setVerticalScrollBarEnabled(false);
+            appsScroll.setScrollbarFadingEnabled(true);
+            appsScroll.addView(apps, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 6f);
+            rp.leftMargin = dp(28);
+            body.addView(appsScroll, rp);
+        } else {
+            body.addView(apps, Ui.gap(this, 20));
+        }
 
         homeSig = "";
         appsSig = "";
         refreshHome(true);
         check.requestFocus();
+    }
+
+    /** D-pad right from any button goes into the list; D-pad left from the list goes back to the button it came from. */
+    private void pointListAtLeft() {
+        if (homeApps == null) return;
+        for (int i = 0; i < homeApps.getChildCount(); i++) {
+            View r = homeApps.getChildAt(i);
+            if (r.isFocusable() && lastLeft != null) r.setNextFocusLeftId(lastLeft.getId());
+        }
+    }
+
+    private void wireList() {
+        View first = null;
+        for (int i = 0; i < homeApps.getChildCount(); i++) {
+            View r = homeApps.getChildAt(i);
+            if (!r.isFocusable()) continue;
+            if (r.getId() == View.NO_ID) r.setId(View.generateViewId());
+            if (first == null) first = r;
+            r.setOnFocusChangeListener((v, focused) -> ui.post(() -> {
+                if (appsScroll == null) return;
+                boolean f = appsScroll.hasFocus();
+                appsScroll.setScrollbarFadingEnabled(!f); // visible and steady while the list has focus
+                appsScroll.setVerticalScrollBarEnabled(f);
+            }));
+        }
+        for (Button b : homeButtons) b.setNextFocusRightId(first == null ? View.NO_ID : first.getId());
+        pointListAtLeft();
     }
 
     /** Updates the home screen's views in place. Nothing is rebuilt unless what it shows changed. */
@@ -683,6 +728,10 @@ public final class MainActivity extends Activity {
 
         if (!items.equals(appsSig)) {
             appsSig = items;
+            int focusedRow = -1;
+            for (int i = 0; i < homeApps.getChildCount(); i++) {
+                if (homeApps.getChildAt(i).hasFocus()) focusedRow = i;
+            }
             homeApps.removeAllViews();
             try {
                 JSONArray arr = new JSONArray(items.isEmpty() ? "[]" : items);
@@ -697,6 +746,8 @@ public final class MainActivity extends Activity {
                 }
                 if (arr.length() == 0) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
             } catch (Exception ignored) { /* a bad cache just shows nothing */ }
+            wireList();
+            if (focusedRow >= 0 && focusedRow < homeApps.getChildCount()) homeApps.getChildAt(focusedRow).requestFocus();
         }
     }
 

@@ -1,0 +1,120 @@
+package com.sloccy.tvagent;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * What the puppeteer is allowed to click, as plain Java with no Android types, so it can be tested
+ * on a desktop. The service only collects the words and ids on a window and asks these rules.
+ *
+ * The rule that matters most: a button in an installer window is only ever pressed while the app
+ * itself has just started that install or uninstall, and only when the window names that app.
+ */
+final class PuppetRules {
+    private PuppetRules() {}
+
+    /** An install or uninstall this app started and is waiting for the system to ask about. */
+    static final class Expect {
+        final String kind;   // "install" or "uninstall"
+        final String pkg;
+        final String label;  // what the system shows as the app's name
+        final long until;    // epoch ms
+
+        Expect(String kind, String pkg, String label, long until) {
+            this.kind = kind;
+            this.pkg = pkg;
+            this.label = label == null ? "" : label;
+            this.until = until;
+        }
+    }
+
+    private static final Set<String> INSTALLER = new HashSet<>(Arrays.asList(
+            "com.google.android.packageinstaller", "com.android.packageinstaller",
+            "com.google.android.permissioncontroller", "com.android.permissioncontroller",
+            "com.google.android.gms", "com.android.vending"));
+
+    private static final Set<String> SETTINGS = new HashSet<>(Arrays.asList(
+            "com.android.tv.settings", "com.android.settings", "com.google.android.tv.settings",
+            "com.google.android.permissioncontroller", "com.android.permissioncontroller"));
+
+    static boolean isInstaller(String pkg) { return pkg != null && INSTALLER.contains(pkg); }
+
+    static boolean isSettings(String pkg) { return pkg != null && SETTINGS.contains(pkg); }
+
+    /** The only windows whose contents the service ever reads. Everything else, it sees the package name of and nothing more. */
+    static boolean readable(String pkg) { return isInstaller(pkg) || isSettings(pkg); }
+
+    private static String norm(String s) {
+        return s == null ? "" : s.replace('’', '\'').toLowerCase(Locale.ROOT).trim();
+    }
+
+    private static final List<String> INSTALL_WORDS = Arrays.asList("install", "update", "ok", "continue", "install anyway");
+    private static final List<String> UNINSTALL_WORDS = Arrays.asList("uninstall", "ok", "delete");
+    private static final List<String> BUTTON_IDS = Arrays.asList("ok_button", "button1", "continue_button", "install_button", "permission_allow_button");
+
+    /** Whether the window's text names the app the expectation is about. */
+    static boolean namesApp(Expect e, List<String> windowTexts) {
+        String label = norm(e.label);
+        String pkg = norm(e.pkg);
+        for (String t : windowTexts) {
+            String n = norm(t);
+            if (n.isEmpty()) continue;
+            if (label.length() >= 2 && n.contains(label)) return true;
+            if (!pkg.isEmpty() && n.contains(pkg)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Which button to press in an installer window, as an index into the buttons, or -1 for none.
+     * None when there is no live expectation, it has expired, the window is not an installer window,
+     * the window does not name the app, or no button is one we press. Never "Open", "Cancel" or "Don't install".
+     */
+    static int pickButton(Expect e, long now, String windowPkg, List<String> windowTexts, List<String> buttonTexts, List<String> buttonIds) {
+        if (e == null || now > e.until || !isInstaller(windowPkg) || !namesApp(e, windowTexts)) return -1;
+        List<String> words = e.kind.equals("uninstall") ? UNINSTALL_WORDS : INSTALL_WORDS;
+        // a button whose id says it is the positive one wins
+        for (int i = 0; i < buttonIds.size(); i++) {
+            String id = norm(buttonIds.get(i));
+            for (String want : BUTTON_IDS) {
+                if (id.endsWith("/" + want) || id.equals(want)) {
+                    if (!words.contains(norm(buttonTexts.get(i))) && !buttonTexts.get(i).isEmpty()) continue; // an id named like a positive button but labelled something else
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < buttonTexts.size(); i++) {
+            if (words.contains(norm(buttonTexts.get(i)))) return i;
+        }
+        return -1;
+    }
+
+    /** The row on a settings list whose text is this app's name, or -1. */
+    static int pickRow(List<String> texts, String label) {
+        String want = norm(label);
+        for (int i = 0; i < texts.size(); i++) {
+            if (norm(texts.get(i)).equals(want)) return i;
+        }
+        return -1;
+    }
+
+    /** The first switch or checkbox that is off, or -1. */
+    static int pickSwitchOff(List<Boolean> checkable, List<Boolean> checked) {
+        for (int i = 0; i < checkable.size(); i++) {
+            if (checkable.get(i) && !checked.get(i)) return i;
+        }
+        return -1;
+    }
+
+    /** On a battery-optimisation choice, the option that stops Android restricting the app: "Don't optimize" / "Allow". */
+    static int pickUnrestricted(List<String> texts) {
+        for (int i = 0; i < texts.size(); i++) {
+            String n = norm(texts.get(i));
+            if (n.startsWith("don't optimi") || n.startsWith("dont optimi") || n.startsWith("don't optimise") || n.equals("allow") || n.equals("unrestricted")) return i;
+        }
+        return -1;
+    }
+}

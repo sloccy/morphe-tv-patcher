@@ -53,17 +53,27 @@ final class Ui {
         return t;
     }
 
+    /**
+     * A focused button grows a little and draws a ring; neither may be cut off by the box that holds
+     * it, so every container lets its children draw outside it.
+     */
+    static <T extends ViewGroup> T noClip(T g) {
+        g.setClipChildren(false);
+        g.setClipToPadding(false);
+        return g;
+    }
+
     static LinearLayout column(Context c) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.VERTICAL);
-        return l;
+        return noClip(l);
     }
 
     static LinearLayout row(Context c) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.HORIZONTAL);
         l.setGravity(Gravity.CENTER_VERTICAL);
-        return l;
+        return noClip(l);
     }
 
     /** A rounded surface that groups related things. */
@@ -104,9 +114,17 @@ final class Ui {
         bg.addState(new int[]{android.R.attr.state_pressed}, rect(c, ACCENT, 14, 0, 0));
         bg.addState(new int[]{}, rect(c, primary ? Color.parseColor("#2B4F8F") : SURFACE_HI, 14, 0, 0));
         b.setBackground(bg);
-        b.setOnFocusChangeListener((v, focused) -> v.animate().scaleX(focused ? 1.03f : 1f).scaleY(focused ? 1.03f : 1f).setDuration(120).start());
+        focusGrows(b, null);
         b.setOnClickListener(v -> onClick.run());
         return b;
+    }
+
+    /** Makes a view grow a little while it has focus; onFocus (if any) runs when it gains it. */
+    static void focusGrows(View v, Runnable onFocus) {
+        v.setOnFocusChangeListener((x, focused) -> {
+            x.animate().scaleX(focused ? 1.02f : 1f).scaleY(focused ? 1.02f : 1f).setDuration(120).start();
+            if (focused && onFocus != null) onFocus.run();
+        });
     }
 
     /** A small coloured label ("Up to date", "Needs OK"). */
@@ -129,10 +147,15 @@ final class Ui {
         return v;
     }
 
-    /** One app: a status dot, its name and a muted detail line. */
+    /** One app: a status dot, its name and a muted detail line. Focusable, so the list can be scrolled with the D-pad. */
     static LinearLayout appRow(Context c, String name, String detail, int color) {
         LinearLayout r = row(c);
-        r.setPadding(0, dp(c, 10), 0, dp(c, 10));
+        r.setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10));
+        r.setFocusable(true);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_focused}, rect(c, SURFACE_HI, 12, 3, ACCENT));
+        bg.addState(new int[]{}, rect(c, Color.TRANSPARENT, 12, 0, 0));
+        r.setBackground(bg);
         r.addView(dot(c, color));
         LinearLayout t = column(c);
         t.addView(text(c, name, 20, FG, true));

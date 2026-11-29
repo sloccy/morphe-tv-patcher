@@ -86,9 +86,11 @@ final class Checker {
     static boolean run(Context c, String why, boolean runNow, Installer.Launcher launcher) {
         if (!RUNNING.compareAndSet(false, true)) return false;
         Checker k = new Checker(c, runNow, launcher);
+        Puppet.sink = k.log; // what the accessibility service sees and presses lands in this check's log
         try {
             return k.check(why);
         } finally {
+            Puppet.sink = null;
             step = "";
             RUNNING.set(false);
         }
@@ -360,9 +362,18 @@ final class Checker {
         log.line("    installed: " + (have == null ? "not installed" : have.versionName + " (code " + have.versionCode + ") "
                 + (have.error.isEmpty() ? have.contentId : "identity unreadable: " + have.error)));
         boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0);
+        boolean adopt = false;
         if (have != null && have.error.isEmpty() && have.contentId.equals(want) && !forcedAgain) {
-            item(pkg, name, "current", "up to date (" + have.versionName + ")", have.versionName, version);
-            return;
+            if (shouldAdopt(ip, pkg)) {
+                // Android only updates an app silently when the app that installed it is the one asking.
+                // Reinstalling the very same build once makes TV Patcher that installer (the dialog is
+                // pressed by the puppeteer), so every later update of this app is silent.
+                adopt = true;
+                log.line("    up to date, but not installed by TV Patcher: reinstalling the same build once so it can update it silently from now on");
+            } else {
+                item(pkg, name, "current", "up to date (" + have.versionName + ")", have.versionName, version);
+                return;
+            }
         }
         if (have != null && !have.error.isEmpty() && have.versionName.equals(version) && !forcedAgain) {
             item(pkg, name, "current", "same version; its identity could not be read, so it is left alone", have.versionName, version);
@@ -411,6 +422,7 @@ final class Checker {
             step("Installing " + name);
             r = Installer.install(ctx, apk, ip, launcher, log);
             log.line("    install result: " + r);
+            if (adopt) prefs.put("adopted_" + pkg, "1"); // once, whatever the answer: never a loop
             if (r.ok()) {
                 done(pkg, name, have, version, forceSeq, apk);
                 return;
@@ -470,7 +482,7 @@ final class Checker {
      */
     private String inUse(String installedPkg, String pkg) {
         if (prefs.installWhilePlaying()) return null;
-        if (DeviceFacts.usageAccess(ctx)) {
+        if (Puppet.connected || DeviceFacts.usageAccess(ctx)) {
             if (!DeviceFacts.screenOn(ctx)) return null;
             String front = DeviceFacts.foregroundPackage(ctx);
             log.line("    app in front: " + front);
@@ -479,8 +491,25 @@ final class Checker {
         return DeviceFacts.playing(ctx) ? "something is playing (give TV Patcher usage access to wait only for the app you are in)" : null;
     }
 
+    /** Whether to reinstall an up-to-date app once so that TV Patcher becomes its installer. Needs the puppeteer, once per app. */
+    private boolean shouldAdopt(String installedPkg, String pkg) {
+        if (!Puppet.connected || !prefs.get("adopted_" + pkg).isEmpty()) return false;
+        try {
+            String by = pm.getInstallSourceInfo(installedPkg).getInstallingPackageName();
+            if (ctx.getPackageName().equals(by)) {
+                prefs.put("adopted_" + pkg, "1");
+                return false;
+            }
+            log.line("    installed by: " + by);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void done(String pkg, String name, Installed before, String version, int forceSeq, File apk) {
         prefs.putInt("force_" + pkg, forceSeq);
+        prefs.put("adopted_" + pkg, "1");
         //noinspection ResultOfMethodCallIgnored
         apk.delete();
         String from = before == null ? "new" : before.versionName;
@@ -754,7 +783,8 @@ final class Checker {
         Telegram t = new Telegram(p, l);
         String n = p.get("name");
         if (n.isEmpty()) n = DeviceFacts.name(c);
-        String text = DeviceFacts.header(c, p) + "\n" + l.allText();
+        String text = DeviceFacts.header(c, p) + "\n" + SettingsMap.describe(c, true) + "\nwhat the accessibility service saw and did:\n"
+                + Puppet.recent() + "\n" + l.allText();
         return t.document("tvagent-" + safe(n) + "-" + stamp() + ".txt", text, n + ": debug log");
     }
 

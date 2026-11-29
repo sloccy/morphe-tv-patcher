@@ -105,6 +105,25 @@ private storage; use a bot made for this if that matters to you.
 Settings (check interval, install while playing, Telegram on/off/test/own bot, permissions, server,
 unpair) and Logs. The page and the TV both show the setting in force; one set on the TV wins.
 
+**Operating the TV (optional, the deep access).** Android only lets an app press buttons in other screens
+through an **Accessibility Service**, and there is no way to switch one on without a person: in the TV app,
+Settings → All permissions and access → **Operate the TV for you** opens Android's Accessibility screen
+(on Android 13+ a sideloaded app may need App info → ⋮ → *Allow restricted settings* first). Once on, it:
+
+- presses the system installer's confirmation for an install or uninstall **TV Patcher itself just started**
+  (so no more **Confirm**, including the first update of apps installed the old way, which Android only
+  updates silently once the updating app is the one that installed them); it does this only while it is
+  expecting that dialog, only if the dialog names that app, and never presses Open, Cancel or Don't install;
+- walks Android's own settings screens for this app and switches its accesses on (**Switch everything on by
+  itself**), finding the screens this TV really has instead of assuming the standard ones;
+- knows which app is in front without usage access, and reinstalls each up-to-date app once so TV Patcher
+  becomes its installer.
+
+It is the most trusted permission Android has, so the limits are in the code: it sees which app is in front but
+reads the *contents* of installer and Settings windows only, and only while it has one of those jobs. What it
+sees and presses while doing them is in the debug log (`Send the debug log`), together with the settings screens
+the TV offers, so a dialog it does not recognise shows up there.
+
 **Trust.** The app downloads over plain HTTP on your LAN, so a fixed address on a trusted network is
 the assumption (the same one as the page). Each TV has its own token; the page can unpair it. A
 download is only accepted if its SHA-256 matches the list, its package is the expected one, and
