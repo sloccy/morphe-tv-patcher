@@ -156,11 +156,35 @@ final class Installer {
         Puppet.expect("uninstall", pkg, labelOf(c, new File(""), pkg));
         try {
             pi.uninstall(pkg, callback(c, token).getIntentSender());
-            return await(w, token, pi);
+            Result r = await(w, token, pi);
+            if (r.ok()) confirmGone(c, pkg, r, log);
+            return r;
         } finally {
             WAITING.remove(token);
             Puppet.clear();
         }
+    }
+
+    /**
+     * Android can say an uninstall succeeded a moment before the app is really gone, and on at least one TV it said so while the app stayed.
+     * Installing on top of a copy that is still there fails with a confusing signature conflict, so wait (up to 15 s) until the
+     * package is gone, and if it never goes say exactly that instead.
+     */
+    private static void confirmGone(Context c, String pkg, Result r, AgentLog log) throws InterruptedException {
+        android.content.pm.PackageManager pm = c.getPackageManager();
+        for (int i = 0; i < 30; i++) {
+            try {
+                pm.getPackageInfo(pkg, 0);
+            } catch (android.content.pm.PackageManager.NameNotFoundException gone) {
+                if (i > 0) log.line("the app was gone " + (i * 500) + " ms after Android said the uninstall had worked");
+                return;
+            }
+            Thread.sleep(500);
+        }
+        r.status = PackageInstaller.STATUS_FAILURE;
+        r.message = "Android said the uninstall worked, but " + pkg + " is still installed after 15 seconds. Its own uninstall screen may be stuck: "
+                + "remove the app by hand in Settings → Apps, or press Check now again.";
+        log.line(r.message);
     }
 
     private static PendingIntent callback(Context c, int token) {
