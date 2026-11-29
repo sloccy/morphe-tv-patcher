@@ -1199,7 +1199,8 @@ func (r *Runner) install(ctx context.Context, c *conn, pkg string, p *patched, o
 }
 
 // noteFailure counts a failed cycle for key and reports whether to alert: only after
-// FailuresBeforeAlert in a row (a wrong or tampered file alerts at once), then at most daily.
+// FailuresBeforeAlert in a row (a wrong or tampered file alerts at once), and then only once: not again
+// until it has cleared (noteRecovered) and gone wrong again.
 func (r *Runner) noteFailure(key string, err error, fatal bool) bool {
 	return r.noteFailureAfter(key, err, fatal, r.Cfg.FailuresBeforeAlert)
 }
@@ -1215,8 +1216,8 @@ func (r *Runner) noteFailureAfter(key string, err error, fatal bool, after int) 
 			msg = msg[:500]
 		}
 		a.LastFetchError = msg
-		cooled := now.Unix()-a.LastFetchAlert > int64(day/time.Second)
-		if cooled && (fatal || a.FetchFailures >= after) {
+		first := a.LastFetchAlert == 0 // nothing was said about this since it last worked
+		if first && (fatal || a.FetchFailures >= after) {
 			alert = true
 			a.LastFetchAlert = now.Unix()
 		}
@@ -1241,8 +1242,8 @@ func (r *Runner) noteDownFor(key string, err error, d time.Duration) bool {
 		}
 		a.LastFetchError = msg
 		down := now.Unix()-a.FirstFailure >= int64(d/time.Second)
-		cooled := now.Unix()-a.LastFetchAlert > int64(day/time.Second)
-		if down && cooled {
+		first := a.LastFetchAlert == 0
+		if down && first {
 			alert = true
 			a.LastFetchAlert = now.Unix()
 		}

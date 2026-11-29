@@ -98,8 +98,8 @@ so messages arrive even when the server is down. A check that fails (server unre
 a row, a download that does not match its checksum, an install Android refuses, a crash) sends its
 **complete debug log** as a file with a one-line summary: the TV's model, Android version, network,
 free space, battery and standby state, every request with its status, the identity of what is installed
-versus wanted, and Android's own answer to each install. The same failure is sent again at most once a
-day, and a message says when it clears. If Telegram cannot be reached the log is kept and sent at the
+versus wanted, and Android's own answer to each install. The same problem is sent once, never again
+while it lasts, and a message says when it clears. If Telegram cannot be reached the log is kept and sent at the
 next check. **Ask for log** on a TV's card (or **Send the debug log** under Logs on the TV) sends one on
 demand; **View log** shows the last one on this page. The bot token is stored on the TV in the app's
 private storage; use a bot made for this if that matters to you.
@@ -267,7 +267,7 @@ times (default 3), pausing `CONNECT_RETRY_WAIT` (default 30s, doubling) between 
 adb server before the last one. A connection only counts once adb reports the device as online, a dead
 "offline" entry is dropped and reconnected, and a "no longer paired" answer has to repeat before it is
 believed. A message is sent only for a TV that has stayed unreachable, with no success in between,
-for a full day (then at most once a day), and it carries adb's last output. The remembered port is kept across a failure.
+for a full day (then once, until it has been reachable again), and it carries adb's last output. The remembered port is kept across a failure.
 The app list on each card can be collapsed (the line above it still says how many apps the TV gets).
 
 **Boot helper.** Android turns Wireless debugging off when a TV restarts — and at other times of its
@@ -384,7 +384,7 @@ says what to do: turn Wireless debugging back on and tick "Always allow on this 
 access point and band needs once. A TV that is simply switched off looks the same, hence the long
 delay.
 
-Temporary download failures alert on Telegram only after 3 cycles in a row (then at most daily); a
+Temporary download failures alert on Telegram only after 3 cycles in a row (then once, until it has worked again); a
 wrong signature or a phone build alerts at once; a message follows when it recovers.
 
 ## Configuration (environment)

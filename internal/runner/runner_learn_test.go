@@ -113,18 +113,19 @@ func TestUnreachableTVAlertsOnlyAfterAFullDayAndSaysWhatToDo(t *testing.T) {
 	rg := newRig(t)
 	rg.device(t, "Bedroom", "10.0.0.7", prime)
 	rg.adb.down["10.0.0.7"] = true
-	alerts := make([]bool, 0, 9)
+	alerts := make([]bool, 0, 21)
 	var msg string
-	// every 6 hours for 2 days: down for 0h, 6h, 12h, 18h, 24h (the alert), then quiet until a day later
-	for range 9 {
+	// every 6 hours for 5 days: down for 0h, 6h, 12h, 18h, 24h (the alert), then silence, however long it stays down
+	for range 21 {
 		res := rg.r.Run(context.Background(), Options{})
 		alerts = append(alerts, res[0].Alert)
 		msg = res[0].Message
 		rg.now = rg.now.Add(6 * time.Hour)
 	}
-	want := []bool{false, false, false, false, true, false, false, false, false}
+	want := make([]bool, 21)
+	want[4] = true
 	if !slices.Equal(alerts, want) {
-		t.Fatalf("one alert once it has been down a full day, then at most daily: %v", alerts)
+		t.Fatalf("one alert once it has been down a full day, and nothing more for as long as it stays down: %v", alerts)
 	}
 	if !strings.Contains(msg, "Wireless debugging") {
 		t.Errorf("tell the user what to do: %s", msg)

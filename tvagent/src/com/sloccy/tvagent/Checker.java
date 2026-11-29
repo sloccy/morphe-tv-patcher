@@ -730,18 +730,10 @@ final class Checker {
         List<String> now = new ArrayList<>();
         for (Problem p : problems) {
             now.add(p.key);
+            // One message per problem, whatever its wording does from one check to the next, until it clears and comes back.
             String sig = Integer.toHexString(p.summary.hashCode());
-            String prev = prefs.get("alert_" + p.key);
-            long at = 0;
-            String prevSig = "";
-            int bar = prev.indexOf('|');
-            if (bar > 0) {
-                prevSig = prev.substring(0, bar);
-                try { at = Long.parseLong(prev.substring(bar + 1)); } catch (NumberFormatException ignored) { /* never sent */ }
-            }
-            boolean sameAsBefore = prevSig.equals(sig) && System.currentTimeMillis() - at < 24L * 3600 * 1000;
-            if (sameAsBefore) {
-                log.line("not sending again (already sent today): " + p.summary);
+            if (!prefs.get("alert_" + p.key).isEmpty()) {
+                log.line("already told you about this, not again until it clears: " + p.summary);
                 continue;
             }
             String text = tvName() + ": " + p.summary;

@@ -555,6 +555,34 @@ func TestFatalFetchAlertsImmediately(t *testing.T) {
 	}
 }
 
+func TestAProblemIsReportedOnceAndAgainOnlyAfterItHasCleared(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	rg.fetchErr = &sources.FetchError{Attempts: []string{"signature: mismatch"}, Fatal: true}
+	alerts := 0
+	for range 12 { // twelve runs over three days of the same problem
+		for _, r := range rg.r.Run(context.Background(), Options{}) {
+			if r.Alert {
+				alerts++
+			}
+		}
+		rg.now = rg.now.Add(6 * time.Hour)
+	}
+	if alerts != 1 {
+		t.Fatalf("the same problem was reported %d times, want once", alerts)
+	}
+	rg.fetchErr = nil
+	rg.r.Run(context.Background(), Options{}) // it works again
+	rg.fetchErr = &sources.FetchError{Attempts: []string{"signature: mismatch"}, Fatal: true}
+	again := false
+	for _, r := range rg.r.Run(context.Background(), Options{Force: true}) {
+		again = again || r.Alert
+	}
+	if !again {
+		t.Fatal("a problem that came back after it had cleared must be reported again")
+	}
+}
+
 func TestOneMessagePerAppNotPerDevice(t *testing.T) {
 	rg := newRig(t)
 	rg.device(t, "A", "10.0.0.1", prime)
