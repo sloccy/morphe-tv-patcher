@@ -333,7 +333,8 @@ final class Checker {
      */
     private Installer.Launcher confirmLauncher() {
         if (launcher != null) return launcher;
-        if (Puppet.connected && DeviceFacts.canDrawOverlays(ctx) && DeviceFacts.screenOn(ctx)) return background;
+        // only once the puppeteer has really pressed a confirmation: until then a dialog nobody presses would just sit on the screen
+        if (Puppet.connected && prefs.getLong("puppet_pressed_at", 0) > 0 && DeviceFacts.canDrawOverlays(ctx) && DeviceFacts.screenOn(ctx)) return background;
         return null;
     }
 
@@ -552,7 +553,8 @@ final class Checker {
 
     /** Whether to reinstall an up-to-date app once so that TV Patcher becomes its installer. Needs the puppeteer, once per app. */
     private boolean shouldAdopt(String installedPkg, String pkg) {
-        if (!Puppet.connected || !prefs.get("adopted_" + pkg).isEmpty()) return false;
+        // adopting means a confirmation per app, so it waits until the puppeteer has proved it can press them
+        if (!Puppet.connected || prefs.getLong("puppet_pressed_at", 0) == 0 || !prefs.get("adopted_" + pkg).isEmpty()) return false;
         try {
             String by = pm.getInstallSourceInfo(installedPkg).getInstallingPackageName();
             if (ctx.getPackageName().equals(by)) {

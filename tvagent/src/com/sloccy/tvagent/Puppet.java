@@ -51,6 +51,7 @@ final class Puppet {
     }
 
     static void line(String s) {
+        android.util.Log.i("TVPatcher", "puppet: " + s); // visible to `adb logcat -s TVPatcher` while troubleshooting
         AgentLog l = sink;
         if (l != null) l.line("puppet: " + s);
         synchronized (RING) {

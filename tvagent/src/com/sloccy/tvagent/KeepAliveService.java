@@ -116,6 +116,8 @@ public final class KeepAliveService extends Service {
 
     private void check(String why) {
         try {
+            // a push that comes while a check is running is not lost: it waits for that check to end, then runs
+            for (int i = 0; i < 300 && Checker.running() && !stopped; i++) Thread.sleep(1000);
             Checker.run(getApplicationContext(), why, false, null);
         } catch (Throwable t) {
             Log.w(TAG, "check failed: " + t);

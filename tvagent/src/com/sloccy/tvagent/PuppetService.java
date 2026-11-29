@@ -30,6 +30,7 @@ public final class PuppetService extends AccessibilityService {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private String lastLogged = "";
+    private long lastEventLog;
 
     // the run of grants
     private List<Accesses.Access> queue;
@@ -119,6 +120,10 @@ public final class PuppetService extends AccessibilityService {
             }
             if (!PuppetRules.readable(pkg)) return; // every other app's window: its package name and nothing else
             if (Puppet.expecting() == null && queue == null) return;
+            if (PuppetRules.isInstaller(pkg) && System.currentTimeMillis() - lastEventLog > 2000) {
+                lastEventLog = System.currentTimeMillis();
+                Puppet.line("event " + AccessibilityEvent.eventTypeToString(ev.getEventType()) + " from " + pkg);
+            }
             if (queue != null && PuppetRules.isSettings(pkg)) screenSeen = true;
             main.removeCallbacks(tick);
             main.postDelayed(tick, 200);
@@ -191,11 +196,20 @@ public final class PuppetService extends AccessibilityService {
 
     private void process() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || root.getPackageName() == null) return;
+        if (root == null || root.getPackageName() == null) {
+            if (Puppet.expecting() != null) Puppet.line("an event came but Android gave no window to read");
+            return;
+        }
         String pkg = root.getPackageName().toString();
-        if (!PuppetRules.readable(pkg)) return;
+        if (!PuppetRules.readable(pkg)) {
+            if (Puppet.expecting() != null) Puppet.line("the window in front is " + pkg + ", which is not an installer or settings window");
+            return;
+        }
         Snap s = new Snap(pkg);
         s.read(root, 0);
+        if (Puppet.expecting() != null && PuppetRules.isInstaller(pkg) && s.texts.isEmpty()) {
+            Puppet.line("read " + pkg + " but it showed no text (" + s.count + " nodes): Android may be withholding its contents");
+        }
 
         PuppetRules.Expect e = Puppet.expecting();
         if (e != null && PuppetRules.isInstaller(pkg)) {
@@ -208,6 +222,9 @@ public final class PuppetService extends AccessibilityService {
             if (i >= 0) {
                 boolean ok = click(s.btnNodes.get(i));
                 Puppet.line("pressed \"" + s.btnTexts.get(i) + "\" for " + e.kind + " of " + e.pkg + ": " + (ok ? "done" : "the click did not go through"));
+                if (ok) new Prefs(this).putLong("puppet_pressed_at", System.currentTimeMillis()); // proof that background confirmations work
+            } else {
+                Puppet.line("no button to press: window names the app = " + PuppetRules.namesApp(e, s.texts) + " (expecting \"" + e.label + "\" / " + e.pkg + ")");
             }
             return;
         }
