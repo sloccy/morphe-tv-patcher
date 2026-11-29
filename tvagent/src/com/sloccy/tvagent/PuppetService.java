@@ -2,8 +2,10 @@ package com.sloccy.tvagent;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityEvent;
@@ -30,6 +32,9 @@ public final class PuppetService extends AccessibilityService {
     private static final long SCREEN_OPEN_MS = 3_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private BroadcastReceiver screenOn;
+    private long lastWakeCheck;
+    private static final long WAKE_GAP_MS = 10 * 60_000L;
     private boolean deepNow = true; // what the system was last told; the XML starts quiet, applyInfo() corrects it once connected
     private String lastLogged = "";
     private long lastEventLog;
@@ -64,13 +69,50 @@ public final class PuppetService extends AccessibilityService {
             Puppet.line("service connected (restricted settings: " + DeviceFacts.restrictedSettings(this) + ")");
             appLabel = getPackageManager().getApplicationLabel(getApplicationInfo()).toString();
             applyInfo();
+            listenForScreenOn();
         } catch (Throwable t) {
             Puppet.line("onServiceConnected failed: " + t);
         }
     }
 
+    /**
+     * The TV just turned on: look for updates, at most every ten minutes. This receiver can only be registered at run time,
+     * and this service is the one thing that stays resident anyway, so it lives here and nothing else runs in between checks.
+     */
+    private void listenForScreenOn() {
+        if (screenOn != null) return;
+        screenOn = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent in) {
+                try {
+                    Prefs p = new Prefs(c);
+                    long now = System.currentTimeMillis();
+                    if (!p.paired() || now - lastWakeCheck < WAKE_GAP_MS) return;
+                    lastWakeCheck = now;
+                    Scheduler.now(c, Scheduler.NOW, 0); // the job scheduler runs it off the main thread, and the same way as every other check
+                } catch (Throwable t) {
+                    Puppet.line("screen-on check failed: " + t);
+                }
+            }
+        };
+        IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(screenOn, f, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenOn, f);
+    }
+
+    private void stopListeningForScreenOn() {
+        if (screenOn == null) return;
+        try {
+            unregisterReceiver(screenOn);
+        } catch (Exception ignored) {
+            // already gone
+        }
+        screenOn = null;
+    }
+
     @Override
     public boolean onUnbind(Intent i) {
+        stopListeningForScreenOn();
         instance = null;
         Puppet.connected = false;
         Puppet.line("service unbound by Android");
@@ -79,6 +121,7 @@ public final class PuppetService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        stopListeningForScreenOn();
         instance = null;
         Puppet.connected = false;
         Puppet.line("service destroyed");

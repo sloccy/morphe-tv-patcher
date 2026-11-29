@@ -79,12 +79,9 @@ final class DeviceFacts {
         b.append("usage access: ").append(usage).append(usage ? ", app in front: " + foregroundPackage(c) : " (updates wait while anything plays)").append('\n');
         b.append("unused-app hibernation exempt: ").append(hibernationExempt(c)).append('\n');
         b.append("access: install apps ").append(canInstall(c)).append(", usage ").append(usage)
-                .append(", battery ").append(batteryExempt(c)).append(", notifications ").append(notificationsAllowed(c))
+                .append(", battery ").append(batteryExempt(c))
                 .append(", overlay ").append(canDrawOverlays(c)).append(", exact alarms ").append(canScheduleExactAlarms(c))
                 .append(", write settings ").append(canWriteSettings(c)).append(", background data ").append(backgroundDataAllowed(c)).append('\n');
-        b.append("kept connected to the server: ").append(prefs.keepAlive()).append(", last answer ")
-                .append(prefs.getLong("keepalive_ok_at", 0) == 0 ? "never" : ((System.currentTimeMillis() - prefs.getLong("keepalive_ok_at", 0)) / 1000) + " s ago")
-                .append(", errors in a row: ").append(prefs.getInt("keepalive_errors", 0)).append('\n');
         b.append("network: ").append(network(c)).append('\n');
         b.append(SettingsMap.describe(c, false));
         return b.toString();
@@ -253,14 +250,6 @@ final class DeviceFacts {
     static boolean canWriteSettings(Context c) {
         try {
             return Settings.System.canWrite(c);
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    static boolean notificationsAllowed(Context c) {
-        try {
-            return ((android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
         } catch (Exception e) {
             return false;
         }

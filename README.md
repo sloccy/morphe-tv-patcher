@@ -79,10 +79,10 @@ changes nothing for an app is not installed at all. It never updates the app you
 using: with **usage access** granted (Settings on the TV, if it has that screen) only the app in front waits and
 everything else updates at once; without it, updates wait while anything is playing. The page's **Run now**
 and **Check now** on the TV install regardless. **Run now** on the page tells the server
-to build the apps; when a TV's whole set is ready it is published to it at once, and the TV, which keeps
-one request open to the server (a small foreground service, switchable in its Settings), installs within
-seconds. A TV in deep standby hears about it at its next scheduled check (at most the interval, an hour by
-default) and when it is turned on. The page shows when each TV last checked in and what it said.
+to build the apps; when a TV's whole set is ready it is published to it, and the TV installs it at its next
+check: within the interval (an hour by default), when the TV is turned on (while the accessibility service is
+on), or at once when you press **Check now** in the app. Nothing is kept open between checks, so the app uses
+nothing in the background in the meantime. The page shows when each TV last checked in and what it said.
 
 **Never over what you are watching.** The confirmation screens above are only ever started by TV Patcher on its own while
 nobody is watching: the screen is off, or nothing is playing and the home screen, the screensaver, Settings or TV Patcher is in
@@ -147,10 +147,11 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   itself off) until it is allowed. An app cannot read or change that state itself. Once, with ADB:
   `adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow`; or by hand: Settings → Apps → TV Patcher →
   menu → *Allow restricted settings* (only offered after one blocked attempt).
-- **Idle cost.** The accessibility service listens only for which app comes to the front (no content changes, no view
-  contents). It listens closely only while an install it started or a grant run is under way, and goes quiet again ten
-  seconds after. An installed app's identity is read once and remembered until its file changes. While the server connection
-  is answering, the backup alarm is inexact.
+- **Idle cost.** Between checks nothing runs: no foreground service, no notification, no open connection. A check is a
+  scheduled job (hourly) with an inexact alarm as backup, and one more when the TV turns on. The accessibility
+  service listens only for which app comes to the front (no content changes, no view contents); it listens closely only while an
+  install it started or a grant run is under way, and goes quiet ten seconds after. An installed app's identity is read once
+  and remembered until its file changes.
 - **Updates keep the accessibility service on;** force-stopping the app turns it off.
 - **Installer of record.** Apps installed over ADB have none, so Android asks before updating them. Reinstalling each once from
   TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that Android allows silent updates, but not

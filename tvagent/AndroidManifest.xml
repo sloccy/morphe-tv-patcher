@@ -21,10 +21,6 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- see which app is in front, so that one is never updated while you are in it (granted in Settings) -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
-    <!-- stay connected to the server to hear about updates at once -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- more than the app strictly needs today, on purpose: a missing permission costs a release and a
          reinstall's worth of trouble on every TV, an unused one costs nothing -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -91,15 +87,6 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service" />
-        </service>
-
-        <service
-            android:name=".KeepAliveService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps one request open to the user's own TV Patcher server so an update that is ready is installed at once" />
         </service>
 
         <service

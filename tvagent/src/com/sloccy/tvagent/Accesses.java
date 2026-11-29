@@ -94,15 +94,11 @@ final class Accesses {
         l.add(new Access("hibernation", "Keep when unused", "stops Android pausing the app if nobody opens it for months",
                 DeviceFacts::hibernationExempt, "AutoRevoke|Hibernat|UnusedApp", false)
                 .path("Settings → Apps → Unused apps").nav("apps", "unused apps"));
-        l.add(new Access("notifications", "Notifications", "the small “waiting for updates” notice", DeviceFacts::notificationsAllowed,
-                "AppNotification|NotificationSettings", false)
-                .intent(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
-                .path("Settings → Apps → TV Patcher → Notifications"));
         l.add(new Access("overlay", "Display over other apps", "lets it show a confirmation on top of whatever is on screen",
                 DeviceFacts::canDrawOverlays, "Overlay|DrawOverApps|SystemAlert", true)
                 .intent(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me))
                 .path("Settings → Apps → Special app access → Display over other apps").nav("apps", "special app access", "display over"));
-        l.add(new Access("alarms", "Exact alarms", "wakes a resting TV on time for its check", DeviceFacts::canScheduleExactAlarms,
+        l.add(new Access("alarms", "Exact alarms", "not needed now (checks are batched with the system's other wake-ups); allowed in case a later version wants it", DeviceFacts::canScheduleExactAlarms,
                 "AlarmsAndReminders|ScheduleExactAlarm", true)
                 .intent(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, me))
                 .path("Settings → Apps → Special app access → Alarms & reminders").nav("apps", "special app access", "alarms"));

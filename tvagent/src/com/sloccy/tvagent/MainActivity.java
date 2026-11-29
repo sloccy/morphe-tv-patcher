@@ -98,7 +98,6 @@ public final class MainActivity extends Activity {
         log.hide(prefs.telegramToken());
         if (prefs.paired()) {
             Scheduler.schedule(this, prefs);
-            KeepAliveService.start(this);
             showHome();
         } else {
             showPermission();
@@ -290,11 +289,6 @@ public final class MainActivity extends Activity {
      * the way that worked is remembered.
      */
     private void openAccess(Accesses.Access a) {
-        if (a.key.equals("notifications") && Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
-            return;
-        }
         tries = SettingsMap.attempts(this, a);
         if (tries.isEmpty()) {
             toast(a.name + ": this TV has no screen for it.");
@@ -605,10 +599,7 @@ public final class MainActivity extends Activity {
                         pairing = false;
                         Scheduler.schedule(this, prefs);
                         Scheduler.now(this, Scheduler.NOW, 0);
-                        ui.post(() -> {
-                            KeepAliveService.start(this);
-                            showHome();
-                        });
+                        ui.post(this::showHome);
                         return;
                     }
                 }
@@ -934,12 +925,6 @@ public final class MainActivity extends Activity {
             prefs.putInt("playing_override", cur < 0 ? 0 : cur == 0 ? 1 : -1);
         });
 
-        row(() -> "Stay connected for instant updates:  " + (prefs.keepAlive() ? "on" : "off"), () -> {
-            prefs.putInt("keepalive_off", prefs.keepAlive() ? 1 : 0);
-            if (prefs.keepAlive()) KeepAliveService.start(this);
-            else KeepAliveService.stop(this);
-        });
-
         space(14);
         page.addView(Ui.sectionTitle(this, "Telegram"));
         row(() -> "Messages:  " + (prefs.telegramOn() ? "on" : "off"), () -> prefs.putInt("telegram_off", prefs.telegramOn() ? 1 : 0));
@@ -966,7 +951,6 @@ public final class MainActivity extends Activity {
         row(() -> "Server:  " + prefs.server() + "   — pair with another", () -> {
             prefs.unpair();
             Scheduler.cancelAll(this);
-            KeepAliveService.stop(this);
             showServer();
         });
         row(() -> confirmUnpair ? "Press again to unpair this TV" : "Unpair this TV", () -> {
@@ -980,7 +964,6 @@ public final class MainActivity extends Activity {
             }
             prefs.unpair();
             Scheduler.cancelAll(this);
-            KeepAliveService.stop(this);
             toast("Unpaired. Remove it on the page too if you are done with it.");
             showPermission();
         });

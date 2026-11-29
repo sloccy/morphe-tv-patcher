@@ -42,22 +42,15 @@ final class Scheduler {
         js.schedule(b.build());
     }
 
-    /**
-     * Arms the backup alarm for one interval from now (replacing the one already armed). Exact when
-     * the person has allowed exact alarms (it then also wakes a resting TV on time), otherwise inexact,
-     * which needs no permission and is fine for an hourly check.
-     */
+    /** Arms the backup alarm for one interval from now (replacing the one already armed); inexact, so it is batched with other wake-ups. */
     static void armAlarm(Context c, Prefs prefs) {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         PendingIntent pi = PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         long every = Math.max(15, prefs.intervalMinutes()) * 60_000L;
         long at = SystemClock.elapsedRealtime() + every;
-        // While the keep-alive connection is answering, the alarm is only a backstop and may be batched with other wake-ups;
-        // an exact one (which wakes the CPU on the dot) is for when that connection is not working.
-        boolean healthy = prefs.keepAlive() && System.currentTimeMillis() - prefs.getLong("keepalive_ok_at", 0) < 3 * 60_000L;
-        if (!healthy && DeviceFacts.canScheduleExactAlarms(c)) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
-        else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+        // Always inexact: an hourly check needs no precision, and an exact alarm wakes the CPU on the dot.
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
     }
 
     static void cancelAll(Context c) {
