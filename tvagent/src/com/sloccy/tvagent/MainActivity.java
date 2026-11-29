@@ -824,9 +824,15 @@ public final class MainActivity extends Activity {
             }
             homeApps.removeAllViews();
             try {
-                JSONArray arr = new JSONArray(items.isEmpty() ? "[]" : items);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject it = arr.getJSONObject(i);
+                JSONArray raw = new JSONArray(items.isEmpty() ? "[]" : items);
+                // The server's list comes in no particular order (and a different one each time), so sort here: by name, then package.
+                java.util.List<JSONObject> sorted = new java.util.ArrayList<>();
+                for (int i = 0; i < raw.length(); i++) sorted.add(raw.getJSONObject(i));
+                sorted.sort((x, y) -> {
+                    int c = x.optString("name").compareToIgnoreCase(y.optString("name"));
+                    return c != 0 ? c : x.optString("package").compareTo(y.optString("package"));
+                });
+                for (JSONObject it : sorted) {
                     String st = it.optString("state");
                     int color = st.equals("current") || st.equals("installed") ? Ui.GOOD : st.equals("failed") ? Ui.BAD : Ui.WARN;
                     String have = it.optString("installed");
@@ -838,7 +844,7 @@ public final class MainActivity extends Activity {
                     app.setOnClickListener(v -> reinstall(id, nm));
                     homeApps.addView(app);
                 }
-                if (arr.length() == 0) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
+                if (sorted.isEmpty()) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
             } catch (Exception ignored) { /* a bad cache just shows nothing */ }
             wireList();
             if (focusedRow >= 0 && focusedRow < homeApps.getChildCount() && homeApps.getChildAt(focusedRow).isFocusable()) {
