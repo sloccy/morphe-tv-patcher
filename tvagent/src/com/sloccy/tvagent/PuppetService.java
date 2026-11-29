@@ -194,6 +194,37 @@ public final class PuppetService extends AccessibilityService {
         return t.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
+    /**
+     * Presses a row the way a TV list wants it: focus it, click it, and if the setting has not changed a moment later press
+     * OK on it (Android 13+), which is what a remote does. Only done while the setting is still off, so it can never flip it back.
+     */
+    private void press(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo t = n;
+        for (int i = 0; t != null && !t.isClickable() && i < 6; i++) t = t.getParent();
+        final AccessibilityNodeInfo target = t != null ? t : n;
+        final int task = qi;
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        main.postDelayed(() -> {
+            try {
+                boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                Puppet.line("  clicked the row: " + ok);
+            } catch (Throwable e) {
+                Puppet.line("  click failed: " + e);
+            }
+        }, 300);
+        main.postDelayed(() -> {
+            try {
+                if (queue != null && qi == task && qi < queue.size() && !queue.get(qi).granted.test(this)
+                        && android.os.Build.VERSION.SDK_INT >= 33) {
+                    Puppet.line("  not changed yet: pressing OK on the focused row");
+                    performGlobalAction(GLOBAL_ACTION_DPAD_CENTER);
+                }
+            } catch (Throwable e) {
+                Puppet.line("  OK press failed: " + e);
+            }
+        }, 1800);
+    }
+
     private void process() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || root.getPackageName() == null) {
@@ -338,7 +369,7 @@ public final class PuppetService extends AccessibilityService {
             int c = PuppetRules.pickUnrestricted(s.texts);
             if (c >= 0) {
                 Puppet.line("  choosing \"" + s.texts.get(c) + "\"");
-                click(s.textNodes.get(c));
+                press(s.textNodes.get(c));
                 stage = 3;
                 return;
             }
@@ -354,8 +385,9 @@ public final class PuppetService extends AccessibilityService {
                 endTask("already on", true);
                 return;
             }
-            Puppet.line("  pressing the row for " + appLabel + (sw != null ? " (its switch)" : " (to open its page)"));
-            click(sw != null ? sw : rowNode);
+            // press the row itself, not a switch inside it: on a TV the row is what takes the click
+            Puppet.line("  pressing the row for " + appLabel);
+            press(target != null ? target : rowNode);
             clickedAt = now;
             stage = sw != null ? 2 : 1;
             return;
@@ -365,10 +397,13 @@ public final class PuppetService extends AccessibilityService {
             moveDown(s);
             return;
         }
-        int off = PuppetRules.pickSwitchOff(s.checkable, s.checked);
+        // On a page for this app alone (opened from its row, or by a screen made for one app) a lone switch is ours to flip.
+        // Never on a list of apps: the first switch there belongs to some other app.
+        boolean onOurPage = stage == 1 || s.checkable.size() == 1;
+        int off = onOurPage ? PuppetRules.pickSwitchOff(s.checkable, s.checked) : -1;
         if (off >= 0 && stage != 2) {
-            Puppet.line("  switching on a switch on this screen");
-            click(s.checkNodes.get(off));
+            Puppet.line("  switching on the switch on this page");
+            press(s.checkNodes.get(off));
             clickedAt = now;
             stage = 2;
         }
