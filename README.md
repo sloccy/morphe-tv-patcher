@@ -160,11 +160,26 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that Android allows silent updates, but not
   within a few days of an app's last update, so an update soon after another still shows Android's dialog (which the
   puppeteer presses).
-- **An optional one-time ADB bootstrap** (only if you have ADB handy; the server no longer carries `adb`, so run it from your own machine; nothing in normal operation needs it) that does the manual steps
-  in one go: install with `adb install -r -i com.sloccy.tvagent tvagent.apk` (makes TV Patcher its own installer so its updates are
-  silent), then the `appops` line above, `appops set com.sloccy.tvagent AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore`, and add
-  `com.sloccy.tvagent/com.sloccy.tvagent.PuppetService` to `settings get secure enabled_accessibility_services` (keep what is
-  already there, colon-separated).
+- **An optional one-time ADB setup per TV** (nothing in normal operation needs it, and the server never runs ADB: run these from your own
+  machine, with Wireless debugging on; `adb connect <tv-ip>:<port>` and accept the prompt on the TV, ticking "Always allow"). Each line is
+  independent and survives reboots and in-place updates of the app:
+
+  ```
+  adb install -r -i com.sloccy.tvagent tvagent.apk      # TV Patcher becomes its own installer, so its updates can be silent
+                                                         # (the file is served at http://<server>:8093/agent.apk)
+  adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow     # lets the accessibility switch stay on (Android 13+)
+  adb shell dumpsys deviceidle whitelist +com.sloccy.tvagent                   # battery allowlist: checks still run in standby
+  adb shell pm grant com.sloccy.tvagent android.permission.WRITE_SECURE_SETTINGS   # see below
+  ```
+
+  **What `WRITE_SECURE_SETTINGS` buys.** It is the one permission a person cannot grant on any screen, only over ADB. With it, if the
+  accessibility service ("Operate the TV for you") is ever switched off (force-stop, an Android update, a stray click), the next check
+  switches it back on by itself instead of sending a Telegram message and waiting for you. The app uses it for that one setting
+  (adding itself to the enabled accessibility services, keeping the others) and nothing else. It does not make installs silent and
+  it is not root. Without the grant nothing changes: you get the message and switch it on by hand. The grant is kept across reboots
+  and updates; it is lost if the app is uninstalled or its data is cleared (run the line again). Needs app version 19 or later,
+  since the app has to declare the permission before Android lets ADB grant it. Check it with
+  `adb shell dumpsys package com.sloccy.tvagent | grep WRITE_SECURE` (`granted=true`); take it back with `pm revoke` on the same line.
 - **Troubleshooting.** `adb logcat -s TVPatcher` shows what the accessibility service sees and presses. Running
   `uiautomator dump` briefly unbinds every accessibility service, which looks like a crash loop in that log but is not.
 

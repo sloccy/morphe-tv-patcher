@@ -68,6 +68,25 @@ final class Accesses {
         }
     }
 
+    /**
+     * Adds the accessibility service back to Android's enabled list. Works only when someone has granted this app
+     * WRITE_SECURE_SETTINGS over ADB (once); otherwise Android refuses and nothing changes. Other services in the list are kept.
+     */
+    static boolean reenablePuppet(Context c) {
+        try {
+            if (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+            String cur = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (cur == null) cur = "";
+            if (!puppetEnabled(c)) {
+                Settings.Secure.putString(c.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, cur.isEmpty() ? SERVICE : cur + ":" + SERVICE);
+            }
+            Settings.Secure.putString(c.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, "1");
+            return puppetEnabled(c);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     static List<Access> all(Context c) {
         String pkg = c.getPackageName();
         Uri me = Uri.parse("package:" + pkg);

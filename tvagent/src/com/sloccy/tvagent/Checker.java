@@ -154,7 +154,9 @@ final class Checker {
             // Once the accessibility service has been on, finding it off is worth one message: installs that need a button
             // pressed would wait for someone. A TV where it was never switched on says nothing.
             if (Accesses.puppetEnabled(ctx)) prefs.putInt("puppet_was_on", 1);
-            else if (prefs.getInt("puppet_was_on", 0) == 1) {
+            else if (prefs.getInt("puppet_was_on", 0) == 1 && Accesses.reenablePuppet(ctx)) {
+                log.line("the accessibility service had been switched off: switched it back on (WRITE_SECURE_SETTINGS is granted)");
+            } else if (prefs.getInt("puppet_was_on", 0) == 1) {
                 problems.add(new Problem("puppet", "The accessibility service (\"Operate the TV for you\") is switched off, so installs that need a button pressed will wait until it is switched on again in Settings → Accessibility, or from TV Patcher's Settings.", false));
             }
             flushOutbox();
