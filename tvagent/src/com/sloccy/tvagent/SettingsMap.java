@@ -72,8 +72,16 @@ final class SettingsMap {
         return out;
     }
 
+    /**
+     * Whether something real opens for this intent. TV firmware often answers a phone settings action with a stub that
+     * opens and closes at once (this one does for battery optimisation, data saver and default apps), or leaves the
+     * choice to a picker; neither counts.
+     */
     private static boolean resolves(Context c, Intent i) {
-        return i.resolveActivity(c.getPackageManager()) != null;
+        android.content.pm.ResolveInfo ri = c.getPackageManager().resolveActivity(i, 0);
+        if (ri == null || ri.activityInfo == null) return false;
+        String n = ri.activityInfo.name;
+        return !n.contains("Stub") && !n.endsWith("ResolverActivity");
     }
 
     /** The ways to open an access, best first: the standard screens, then what this TV was found to have, then App info. */
@@ -100,13 +108,11 @@ final class SettingsMap {
             if (resolves(c, info)) out.add(new Attempt("the app's info page", info));
         }
         if (a.nav != null) {
-            // special accesses live under Apps -> Special app access, not under the app itself
-            Pattern special = Pattern.compile("SpecialAccess|SpecialApp", Pattern.CASE_INSENSITIVE);
-            for (String s : screens(c)) {
-                int slash = s.indexOf('/');
-                if (special.matcher(s.substring(slash + 1)).find()) {
-                    out.add(new Attempt("the Special app access list", new Intent().setComponent(new ComponentName(s.substring(0, slash), s.substring(slash + 1)))));
-                }
+            // special accesses live under Apps -> Special app access, not under the app itself: from the Apps page it is one step in
+            Intent apps = new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
+            if (resolves(c, apps)) {
+                if (forPuppet) out.add(new Attempt("clicking through from the Apps page", apps, java.util.Arrays.copyOfRange(a.nav, 1, a.nav.length)));
+                else out.add(new Attempt("the Apps page (then Special app access)", apps));
             }
             Intent home = new Intent(Settings.ACTION_SETTINGS);
             if (resolves(c, home)) {

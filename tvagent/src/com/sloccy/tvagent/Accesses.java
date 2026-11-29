@@ -83,7 +83,7 @@ final class Accesses {
                 .intent(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, me))
                 .path("Settings → Apps → Special app access → Install unknown apps").nav("apps", "special app access", "install unknown"));
         l.add(new Access("usage", "Usage access", "sees which app is in front, so that one is not updated while you are in it",
-                DeviceFacts::usageAccess, "UsageAccess|UsageStats", true)
+                DeviceFacts::usageAccess, "UsageAccess|UsageStats|AppUsage", true)
                 .intent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, me)).intent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                 .path("Settings → Apps → Special app access → Usage access").nav("apps", "special app access", "usage access"));
         l.add(new Access("battery", "Battery optimisation", "lets checks run while the TV rests", DeviceFacts::batteryExempt,
@@ -96,7 +96,7 @@ final class Accesses {
                 .intent(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
                 .path("Settings → Apps → TV Patcher → Notifications"));
         l.add(new Access("overlay", "Display over other apps", "lets it show a confirmation on top of whatever is on screen",
-                DeviceFacts::canDrawOverlays, "Overlay|DrawOverApps|SystemAlertWindow", true)
+                DeviceFacts::canDrawOverlays, "Overlay|DrawOverApps|SystemAlert", true)
                 .intent(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me))
                 .path("Settings → Apps → Special app access → Display over other apps").nav("apps", "special app access", "display over"));
         l.add(new Access("alarms", "Exact alarms", "wakes a resting TV on time for its check", DeviceFacts::canScheduleExactAlarms,

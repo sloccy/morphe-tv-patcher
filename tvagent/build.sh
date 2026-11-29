@@ -17,7 +17,14 @@ cd "$(dirname "$0")"
 : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
 
 BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | grep -E '^[0-9.]+$' | sort -V | tail -1)"
-PLATFORM="$ANDROID_HOME/platforms/$(ls "$ANDROID_HOME/platforms" | grep -E '^android-[0-9]+(\.[0-9]+)?$' | sort -V | tail -1)" # newest stable platform (no beta)
+# The platform to compile and target against. The newest one on a build machine can be a preview well ahead of any TV
+# (CI once built against 37 for a TV on Android 14), so use the one this app is tested with when it is installed.
+WANT="${TVAGENT_PLATFORM:-android-35}"
+if [ -d "$ANDROID_HOME/platforms/$WANT" ]; then
+  PLATFORM="$ANDROID_HOME/platforms/$WANT"
+else
+  PLATFORM="$ANDROID_HOME/platforms/$(ls "$ANDROID_HOME/platforms" | grep -E '^android-[0-9]+(\.[0-9]+)?$' | sort -V | tail -1)" # else the newest stable platform
+fi
 API=${PLATFORM##*android-}
 API=${API%%[!0-9]*}
 VERSION_CODE=${VERSION_CODE:-$(cat version)}

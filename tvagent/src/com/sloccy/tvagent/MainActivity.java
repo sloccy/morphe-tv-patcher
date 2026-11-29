@@ -13,6 +13,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -312,7 +313,7 @@ public final class MainActivity extends Activity {
                 launchedAt = SystemClock.elapsedRealtime();
                 log.line("opened " + launching.name + " via " + tries.get(i).how);
                 String how = tries.get(i).how;
-                if (!launching.path.isEmpty() && (how.startsWith("Settings (") || how.startsWith("the Special app access"))) {
+                if (!launching.path.isEmpty() && (how.startsWith("Settings (") || how.startsWith("the Apps page"))) {
                     toast("Opened Settings. Go to: " + launching.path);
                 }
                 return;
@@ -693,6 +694,7 @@ public final class MainActivity extends Activity {
             appsScroll = Ui.noClip(new ScrollView(this));
             appsScroll.setVerticalScrollBarEnabled(false);
             appsScroll.setScrollbarFadingEnabled(true);
+            appsScroll.setFocusable(false); // a scroll view that can take focus is a place the D-pad can get stuck
             appsScroll.addView(apps, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 6f);
             rp.leftMargin = dp(28);
@@ -705,6 +707,55 @@ public final class MainActivity extends Activity {
         appsSig = "";
         refreshHome(true);
         check.requestFocus();
+    }
+
+    /** The button D-pad left should land on: the one the person came from if it is still on screen, else the first that is. */
+    private Button leftTarget() {
+        if (lastLeft != null && lastLeft.isShown() && lastLeft.isFocusable()) return lastLeft;
+        for (Button b : homeButtons) {
+            if (b.isShown() && b.isFocusable()) return b;
+        }
+        return null;
+    }
+
+    private boolean inList(View v) {
+        for (View p = v; p != null; p = p.getParent() instanceof View ? (View) p.getParent() : null) {
+            if (p == appsScroll) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The D-pad can never leave a person stuck on the home screen: left from the list always goes to a button that is
+     * visible, right from a button goes to the list, and if nothing has focus at all (a list that was rebuilt under
+     * it) the first press puts it back on a button.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (screen == Screen.HOME && homeMain != null && e.getAction() == KeyEvent.ACTION_DOWN) {
+            int k = e.getKeyCode();
+            if (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                View f = getCurrentFocus();
+                Button target = leftTarget();
+                if (f == null || f == appsScroll) {
+                    if (target != null) {
+                        target.requestFocus();
+                        return true;
+                    }
+                } else if (k == KeyEvent.KEYCODE_DPAD_LEFT && inList(f) && target != null) {
+                    target.requestFocus();
+                    return true;
+                } else if (k == KeyEvent.KEYCODE_DPAD_RIGHT && !inList(f) && homeApps != null && homeApps.getChildCount() > 0) {
+                    for (int i = 0; i < homeApps.getChildCount(); i++) {
+                        if (homeApps.getChildAt(i).isFocusable()) {
+                            homeApps.getChildAt(i).requestFocus();
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e);
     }
 
     /** D-pad right from any button goes into the list; D-pad left from the list goes back to the button it came from. */
@@ -801,7 +852,11 @@ public final class MainActivity extends Activity {
                 if (arr.length() == 0) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
             } catch (Exception ignored) { /* a bad cache just shows nothing */ }
             wireList();
-            if (focusedRow >= 0 && focusedRow < homeApps.getChildCount()) homeApps.getChildAt(focusedRow).requestFocus();
+            if (focusedRow >= 0 && focusedRow < homeApps.getChildCount() && homeApps.getChildAt(focusedRow).isFocusable()) {
+                homeApps.getChildAt(focusedRow).requestFocus();
+            } else if (focusedRow >= 0 && leftTarget() != null) {
+                leftTarget().requestFocus(); // the row it was on is gone: back to the buttons, never nowhere
+            }
         }
     }
 
