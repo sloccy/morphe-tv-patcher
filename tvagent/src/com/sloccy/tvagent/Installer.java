@@ -28,6 +28,11 @@ final class Installer {
     /** Shows the system's confirmation screen. Null in a background check. */
     interface Launcher {
         void launch(Intent confirm);
+
+        /** How long to wait for the person (or the puppeteer) to answer a screen it started. */
+        default long patienceMs() {
+            return 10 * 60_000L;
+        }
     }
 
     static final class Result {
@@ -93,6 +98,8 @@ final class Installer {
         p.setAppPackageName(pkg);
         p.setSize(apk.length());
         p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        // say it came from an app store, which is also how Android decides whether to restrict what an app may ask for
+        if (android.os.Build.VERSION.SDK_INT >= 33) p.setPackageSource(PackageInstaller.PACKAGE_SOURCE_STORE);
         int session = pi.createSession(p);
         int token = TOKENS.incrementAndGet();
         Puppet.expect("install", pkg, labelOf(c, apk, pkg));
@@ -156,12 +163,13 @@ final class Installer {
     }
 
     private static Result await(Wait w, int token, PackageInstaller pi) throws Exception {
+        long patience = w.launcher == null ? PATIENCE_MINUTES * 60_000L : w.launcher.patienceMs();
         try {
-            return w.done.get(PATIENCE_MINUTES, TimeUnit.MINUTES);
+            return w.done.get(patience, TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException e) {
             Result r = new Result();
             r.timedOut = true;
-            r.message = "no answer from Android after " + PATIENCE_MINUTES + " minutes";
+            r.message = "no answer from Android after " + (patience / 1000) + " seconds";
             if (w.session >= 0) {
                 try { pi.abandonSession(w.session); } catch (Exception ignored) { /* already gone */ }
             }

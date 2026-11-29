@@ -1,6 +1,7 @@
 package com.sloccy.tvagent;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -41,7 +42,25 @@ final class Checker {
     private final Telegram tg;
     private final PackageManager pm;
     private final boolean runNow;
+    private String only;         // when set, a check of this one package, installed even if it is already current
+    private boolean forceOnly;
     private final Installer.Launcher launcher;
+    /** Starts the system's confirmation screen from the background and waits only briefly for it to be answered. */
+    private final Installer.Launcher background = new Installer.Launcher() {
+        @Override
+        public void launch(Intent confirm) {
+            try {
+                ctx.startActivity(confirm);
+            } catch (Exception e) {
+                log.line("could not start the confirmation from the background: " + e);
+            }
+        }
+
+        @Override
+        public long patienceMs() {
+            return 90_000L;
+        }
+    };
     private final List<Problem> problems = new ArrayList<>();
     private final List<String> installed = new ArrayList<>();
     private final JSONArray items = new JSONArray();
@@ -84,8 +103,22 @@ final class Checker {
      * @param launcher where to show the system's confirmation screens; null in the background
      */
     static boolean run(Context c, String why, boolean runNow, Installer.Launcher launcher) {
+        return run(c, why, runNow, launcher, null, false);
+    }
+
+    /**
+     * A check of one app only, installed again whatever it already has: for trying the install flow, and for
+     * putting right an app that misbehaves. Everything else about the check is as usual.
+     */
+    static boolean reinstall(Context c, String pkg, Installer.Launcher launcher) {
+        return run(c, "reinstall " + pkg + " (chosen on the TV)", true, launcher, pkg, true);
+    }
+
+    private static boolean run(Context c, String why, boolean runNow, Installer.Launcher launcher, String only, boolean force) {
         if (!RUNNING.compareAndSet(false, true)) return false;
         Checker k = new Checker(c, runNow, launcher);
+        k.only = only;
+        k.forceOnly = force;
         Puppet.sink = k.log; // what the accessibility service sees and presses lands in this check's log
         try {
             return k.check(why);
@@ -142,8 +175,10 @@ final class Checker {
             boolean skipPlaying = runNow || forced;
 
             JSONArray pk = m.optJSONArray("packages");
+            if (only != null) keepOthers(); // one app is being redone: the rest of the list stays as it was
             for (int i = 0; pk != null && i < pk.length(); i++) {
                 JSONObject e = pk.getJSONObject(i);
+                if (only != null && !only.equals(e.optString("package"))) continue;
                 try {
                     process(e, skipPlaying);
                 } catch (Exception ex) {
@@ -238,6 +273,22 @@ final class Checker {
         return m;
     }
 
+    /** Starts this check's lists from what the last full check found for every app but the one being redone. */
+    private void keepOthers() {
+        try {
+            JSONArray old = new JSONArray(prefs.get("items_json").isEmpty() ? "[]" : prefs.get("items_json"));
+            for (int i = 0; i < old.length(); i++) {
+                if (!only.equals(old.getJSONObject(i).optString("package"))) items.put(old.getJSONObject(i));
+            }
+            JSONArray oldPending = new JSONArray(prefs.get("pending_json").isEmpty() ? "[]" : prefs.get("pending_json"));
+            for (int i = 0; i < oldPending.length(); i++) {
+                if (!only.equals(oldPending.getJSONObject(i).optString("package"))) pending.put(oldPending.getJSONObject(i));
+            }
+        } catch (Exception ignored) {
+            // a bad cache just means the others are rebuilt at the next full check
+        }
+    }
+
     private boolean failed(String key, String why) {
         prefs.put("last_result", why);
         problems.add(new Problem(key, why, true));
@@ -274,6 +325,18 @@ final class Checker {
         Scheduler.schedule(ctx, prefs);
     }
 
+    /**
+     * Who can answer Android's confirmation screens for this check: the person's screen when the app is open, or
+     * the app itself in the background, which works when it may start a screen from the background (Display over
+     * other apps) and the accessibility service is on to press the button. Null when neither is possible, and the
+     * change waits until the app is opened or the TV turns on.
+     */
+    private Installer.Launcher confirmLauncher() {
+        if (launcher != null) return launcher;
+        if (Puppet.connected && DeviceFacts.canDrawOverlays(ctx) && DeviceFacts.screenOn(ctx)) return background;
+        return null;
+    }
+
     // ---- the boot helper this app replaces ----
 
     private static final String OLD_HELPER = "com.sloccy.bootadb";
@@ -290,13 +353,7 @@ final class Checker {
             return;
         }
         String why = "Optional: remove the old “TV settings helper” app. TV Patcher replaces it, and nothing needs it any more.";
-        if (launcher == null) {
-            try {
-                pending.put(new JSONObject().put("package", OLD_HELPER).put("installed_package", OLD_HELPER).put("name", "Old helper")
-                        .put("kind", "helper").put("reason", why));
-            } catch (Exception ignored) { /* string keys cannot fail */ }
-            return;
-        }
+        if (launcher == null) return; // optional, so never queued: it goes when a check is started from the app
         try {
             step("Removing the old helper");
             Installer.Result u = Installer.uninstall(ctx, OLD_HELPER, launcher, log);
@@ -361,7 +418,7 @@ final class Checker {
         log.line(name + " (" + ip + "): wanted " + version + " " + want);
         log.line("    installed: " + (have == null ? "not installed" : have.versionName + " (code " + have.versionCode + ") "
                 + (have.error.isEmpty() ? have.contentId : "identity unreadable: " + have.error)));
-        boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0);
+        boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0) || (forceOnly && pkg.equals(only));
         boolean adopt = false;
         if (have != null && have.error.isEmpty() && have.contentId.equals(want) && !forcedAgain) {
             if (shouldAdopt(ip, pkg)) {
@@ -420,7 +477,7 @@ final class Checker {
         Installer.Result r = null;
         if (!blocked) {
             step("Installing " + name);
-            r = Installer.install(ctx, apk, ip, launcher, log);
+            r = Installer.install(ctx, apk, ip, confirmLauncher(), log);
             log.line("    install result: " + r);
             if (adopt) prefs.put("adopted_" + pkg, "1"); // once, whatever the answer: never a loop
             if (r.ok()) {
@@ -428,7 +485,8 @@ final class Checker {
                 return;
             }
             if (r.needsUser) {
-                String why = name + " needs a confirmation on the TV (Android only installs it silently once TV Patcher has installed it itself). Open TV Patcher and press “Confirm”.";
+                String why = name + " is waiting for Android's confirmation. TV Patcher finishes it by itself when it is opened or the TV is turned on"
+                        + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to finish in the background)") + ".";
                 item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
                 addPending(pkg, ip, name, "confirm", why);
                 return;
@@ -446,14 +504,15 @@ final class Checker {
                 problems.add(new Problem("app:" + pkg, why, true));
                 return;
             }
-            if (launcher == null) {
-                String why = name + " must be uninstalled first (" + blockedWhy + "); you will have to log in again. Open TV Patcher and press “Confirm”.";
+            if (confirmLauncher() == null) {
+                String why = name + " must be uninstalled first (" + blockedWhy + "), and you will have to log in again. TV Patcher does it by itself when it is opened or the TV is turned on"
+                        + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to do it in the background)") + ".";
                 item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
                 addPending(pkg, ip, name, "uninstall", why);
                 return;
             }
             step("Uninstalling " + name);
-            Installer.Result u = Installer.uninstall(ctx, ip, launcher, log);
+            Installer.Result u = Installer.uninstall(ctx, ip, confirmLauncher(), log);
             log.line("    uninstall result: " + u);
             if (!u.ok()) {
                 String why = name + ": the uninstall did not happen (" + u.message + ")";
@@ -462,7 +521,7 @@ final class Checker {
                 return;
             }
             step("Installing " + name);
-            r = Installer.install(ctx, apk, ip, launcher, log);
+            r = Installer.install(ctx, apk, ip, confirmLauncher(), log);
             log.line("    install result after the uninstall: " + r);
             if (r.ok()) {
                 done(pkg, name, null, version, forceSeq, apk);
@@ -635,10 +694,10 @@ final class Checker {
             log.line("a newer TV Patcher is offered: " + want + " (this is " + have + ")");
             step("Updating TV Patcher itself");
             File apk = fetch(prefs.server() + a.getString("url"), a.getString("sha256").toLowerCase(Locale.ROOT), a.optLong("size"), "TV Patcher");
-            Installer.Result r = Installer.install(ctx, apk, SELF, launcher, log);
+            Installer.Result r = Installer.install(ctx, apk, SELF, confirmLauncher(), log);
             log.line("self-update result: " + r);
             if (r.needsUser) {
-                String why = "TV Patcher has a newer version but Android wants a confirmation the first time. Open TV Patcher and press “Confirm”.";
+                String why = "TV Patcher has a newer version and is waiting for Android's confirmation; it finishes by itself when it is opened or the TV is turned on.";
                 addPending(SELF, SELF, "TV Patcher", "confirm", why);
                 prefs.put("pending_json", pending.toString());
             } else if (!r.ok()) {

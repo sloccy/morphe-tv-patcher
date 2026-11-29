@@ -60,7 +60,6 @@ public final class MainActivity extends Activity {
     private LinearLayout homeApps;
     private LinearLayout homePending;
     private TextView homePendingText;
-    private Button homeConfirm;
     private ScrollView appsScroll;     // the list on the right of the home screen; null when the page stacks
     private final List<Button> homeButtons = new ArrayList<>();
     private Button lastLeft;           // the button D-pad left returns to
@@ -81,7 +80,10 @@ public final class MainActivity extends Activity {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (screen == Screen.HOME && homeMain != null) refreshHome(false);
+            if (screen == Screen.HOME && homeMain != null) {
+                refreshHome(false);
+                maybeFinish();
+            }
             ui.postDelayed(this, 1000);
         }
     };
@@ -309,6 +311,10 @@ public final class MainActivity extends Activity {
                 tryNo = i;
                 launchedAt = SystemClock.elapsedRealtime();
                 log.line("opened " + launching.name + " via " + tries.get(i).how);
+                String how = tries.get(i).how;
+                if (!launching.path.isEmpty() && (how.startsWith("Settings (") || how.startsWith("the Special app access"))) {
+                    toast("Opened Settings. Go to: " + launching.path);
+                }
                 return;
             } catch (Exception e) {
                 log.line("could not open " + launching.name + " via " + tries.get(i).how + ": " + e);
@@ -337,12 +343,54 @@ public final class MainActivity extends Activity {
     }
 
     private void accessRow(Accesses.Access a) {
-        row(() -> (a.granted.test(this) ? "✓  " : "") + a.name + (a.granted.test(this) ? "" : "  (off)") + "   — " + a.why, () -> openAccess(a));
+        row(() -> a.granted.test(this) ? "✓  " + a.name + "   — " + a.why
+                : a.name + "  (off)   — " + a.why + (a.path.isEmpty() ? "" : "\nIf it will not open, find it in: " + a.path), () -> openAccess(a));
+        if (a.key.equals("puppet")) puppetHelp();
+    }
+
+    /** Why the accessibility service is off, in plain words, and the one thing the app can do about it. */
+    private String puppetStatus() {
+        String restricted = DeviceFacts.restrictedSettings(this);
+        if (Puppet.connected) return "Running.";
+        if (Accesses.puppetEnabled(this)) return "Switched on in Android's list, but not running yet. Give it a few seconds.";
+        if (restricted.equals("blocked")) {
+            return "Android is blocking this switch (“restricted settings”) because TV Patcher was installed from a file. Try “Lift the restriction” below. "
+                    + "Or, in Settings → Apps → TV Patcher, open the menu and choose “Allow restricted settings” (Android only shows it after you have tried the switch once).";
+        }
+        return "Not on. If you switch it on and it turns itself off, press “Send the debug log” on the Logs screen: it records why. (Restricted settings: " + restricted + ".)";
+    }
+
+    private void puppetHelp() {
+        final TextView t = text(puppetStatus(), 16, Ui.MUTED, false);
+        labels.add(() -> t.setText(puppetStatus()));
+        final Button lift = button("Lift the restriction (reinstall TV Patcher as if from a store)", this::liftRestriction);
+        labels.add(() -> lift.setVisibility(DeviceFacts.restrictedSettings(this).equals("blocked") && !Puppet.connected ? View.VISIBLE : View.GONE));
+        lift.setVisibility(DeviceFacts.restrictedSettings(this).equals("blocked") && !Puppet.connected ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * Reinstalls TV Patcher over itself through the installer, saying the install came from a store, which is what
+     * Android looks at when it decides to restrict what an app may ask for. Android asks once; afterwards the row shows
+     * whether it worked. An experiment: if the state does not change, the debug log says so.
+     */
+    private void liftRestriction() {
+        toast("Android will ask to update TV Patcher: choose Update.");
+        new Thread(() -> {
+            try {
+                java.io.File self = new java.io.File(getCacheDir(), "self.apk");
+                java.nio.file.Files.copy(new java.io.File(getApplicationInfo().sourceDir).toPath(), self.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                log.line("lifting the restriction: reinstalling TV Patcher from its own file, installer " + DeviceFacts.installer(this));
+                Installer.Result r = Installer.install(this, self, getPackageName(), launcher, log);
+                log.line("reinstall result: " + r);
+            } catch (Exception e) {
+                log.error("lifting the restriction", e);
+            }
+        }).start();
     }
 
     /** The accesses that matter most, shared by the wizard and the settings. */
     private void permissionRows() {
-        for (String k : new String[]{"puppet", "install", "usage", "battery", "hibernation"}) {
+        for (String k : new String[]{"puppet", "install", "usage", "battery"}) {
             Accesses.Access a = Accesses.byKey(this, k);
             if (a != null) accessRow(a);
         }
@@ -368,6 +416,9 @@ public final class MainActivity extends Activity {
         if (!report.isEmpty()) text("Last run:\n" + report, 16, Ui.MUTED, false);
         space(6);
         for (Accesses.Access a : Accesses.all(this)) accessRow(a);
+        space(6);
+        text("Android pausing unused apps: TV Patcher is " + (DeviceFacts.hibernationExempt(this) ? "exempt" : "not exempt")
+                + ". This TV has no setting for it that can be opened; the connection TV Patcher keeps open to the server is what keeps it in use.", 16, Ui.MUTED, false);
         space(8);
         button("Back", true, this::showSettings);
         focusFirst();
@@ -616,12 +667,10 @@ public final class MainActivity extends Activity {
         left.addView(homePending, Ui.gap(this, 14));
 
         homeButtons.clear();
-        homeConfirm = Ui.button(this, "Confirm", true, () -> background("confirm pending", true, launcher));
-        homeConfirm.setVisibility(View.GONE);
         Button check = Ui.button(this, "Check now", true, () -> background("manual (Check now)", true, null));
         Button settings = Ui.button(this, "Settings", false, this::showSettings);
         Button logs = Ui.button(this, "Logs", false, this::showLogs);
-        for (Button b : new Button[]{homeConfirm, check, settings, logs}) {
+        for (Button b : new Button[]{check, settings, logs}) {
             b.setId(View.generateViewId());
             homeButtons.add(b);
             final Button self = b;
@@ -629,12 +678,13 @@ public final class MainActivity extends Activity {
                 lastLeft = self; // D-pad left from the list comes back to the button it left from
                 pointListAtLeft();
             });
-            left.addView(b, Ui.gap(this, b == homeConfirm || b == check ? 14 : 10));
+            left.addView(b, Ui.gap(this, b == check ? 14 : 10));
         }
         lastLeft = check;
 
         LinearLayout apps = Ui.card(this);
         apps.addView(Ui.sectionTitle(this, "Apps"));
+        apps.addView(Ui.text(this, "Press OK on an app to reinstall it.", 15, Ui.MUTED, false));
         homeApps = Ui.column(this);
         apps.addView(homeApps);
         if (wide) {
@@ -720,10 +770,10 @@ public final class MainActivity extends Activity {
             n = new JSONArray(pend.isEmpty() ? "[]" : pend).length();
         } catch (Exception ignored) { /* none */ }
         homePending.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
-        homeConfirm.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
         if (n > 0) {
-            homePendingText.setText(n + (n == 1 ? " thing waits" : " things wait") + " for your OK on this TV. Uninstalling an app means logging in to it again.");
-            homeConfirm.setText("Confirm  (" + n + ")");
+            homePendingText.setText(n + (n == 1 ? " change is" : " changes are") + " waiting for Android's confirmation. TV Patcher finishes "
+                    + (n == 1 ? "it" : "them") + " by itself" + (Puppet.connected ? "" : "; switch on “Operate the TV for you” and it can do it in the background")
+                    + ". Uninstalling an app means logging in to it again.");
         }
 
         if (!items.equals(appsSig)) {
@@ -742,13 +792,57 @@ public final class MainActivity extends Activity {
                     String have = it.optString("installed");
                     String want = it.optString("wanted");
                     String ver = have.isEmpty() ? (want.isEmpty() ? "" : "wanted " + want + "  ·  ") : have + (want.equals(have) || want.isEmpty() ? "" : " → " + want) + "  ·  ";
-                    homeApps.addView(Ui.appRow(this, it.optString("name"), ver + it.optString("message"), color));
+                    LinearLayout app = Ui.appRow(this, it.optString("name"), ver + it.optString("message"), color);
+                    final String id = it.optString("package");
+                    final String nm = it.optString("name");
+                    app.setOnClickListener(v -> reinstall(id, nm));
+                    homeApps.addView(app);
                 }
                 if (arr.length() == 0) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
             } catch (Exception ignored) { /* a bad cache just shows nothing */ }
             wireList();
             if (focusedRow >= 0 && focusedRow < homeApps.getChildCount()) homeApps.getChildAt(focusedRow).requestFocus();
         }
+    }
+
+    /** OK on an app in the list: install it again from the server's copy, with Android's own screens shown, to try the flow or to put an app right. */
+    private void reinstall(String pkg, String name) {
+        if (Checker.running()) {
+            toast("A check is running; try again in a moment.");
+            return;
+        }
+        toast("Reinstalling " + name + "…");
+        new Thread(() -> Checker.reinstall(this, pkg, launcher)).start();
+        ui.postDelayed(() -> refreshHome(true), 400);
+    }
+
+    /** When a person has the app open, anything still waiting for Android's confirmation is carried out now, with no button to press. */
+    private void maybeFinish() {
+        if (Checker.running()) return;
+        int n = 0;
+        try {
+            JSONArray arr = new JSONArray(prefs.get("pending_json").isEmpty() ? "[]" : prefs.get("pending_json"));
+            for (int i = 0; i < arr.length(); i++) {
+                String kind = arr.getJSONObject(i).optString("kind");
+                if (kind.equals("confirm") || kind.equals("uninstall")) n++;
+            }
+        } catch (Exception ignored) {
+            // none
+        }
+        boolean helper = prefs.get("helper_asked").isEmpty();
+        if (helper) {
+            try {
+                getPackageManager().getPackageInfo("com.sloccy.bootadb", 0);
+            } catch (Exception e) {
+                helper = false;
+            }
+        }
+        if (n == 0 && !helper) return;
+        long now = System.currentTimeMillis();
+        if (now - prefs.getLong("finish_at", 0) < 10 * 60_000L) return;
+        prefs.putLong("finish_at", now);
+        if (helper) prefs.put("helper_asked", "1");
+        background("finishing what was waiting", true, launcher);
     }
 
     private void background(String why, boolean runNow, Installer.Launcher l) {

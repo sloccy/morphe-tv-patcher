@@ -20,10 +20,12 @@ import java.util.List;
  * - notes which app is in front, which is all it takes from windows of other apps.
  *
  * It reads the contents of installer and settings windows only, and only while it has a reason to.
+ * Nothing in here may throw: an exception inside an accessibility service is one of the ways Android
+ * drops it, so every entry point catches and writes what happened to the service's history.
  */
 public final class PuppetService extends AccessibilityService {
     private static PuppetService instance;
-    private static final long STEP_TIMEOUT_MS = 20_000L;
+    private static final long STEP_TIMEOUT_MS = 30_000L;
     private static final long SCREEN_OPEN_MS = 3_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -34,6 +36,8 @@ public final class PuppetService extends AccessibilityService {
     private int qi;
     private long taskStart;
     private int stage;
+    private int navStep;
+    private int scrolls;
     private int attemptNo;
     private List<SettingsMap.Attempt> attempts;
     private long attemptAt;
@@ -43,14 +47,21 @@ public final class PuppetService extends AccessibilityService {
     private String appLabel = "TV Patcher";
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        Puppet.init(this);
+        Puppet.line("service created");
+    }
+
+    @Override
     protected void onServiceConnected() {
-        instance = this;
-        Puppet.connected = true;
-        Puppet.line("service connected");
         try {
+            instance = this;
+            Puppet.connected = true;
+            Puppet.line("service connected (restricted settings: " + DeviceFacts.restrictedSettings(this) + ")");
             appLabel = getPackageManager().getApplicationLabel(getApplicationInfo()).toString();
-        } catch (Exception ignored) {
-            // keep the default
+        } catch (Throwable t) {
+            Puppet.line("onServiceConnected failed: " + t);
         }
     }
 
@@ -58,8 +69,16 @@ public final class PuppetService extends AccessibilityService {
     public boolean onUnbind(Intent i) {
         instance = null;
         Puppet.connected = false;
-        Puppet.line("service disconnected");
+        Puppet.line("service unbound by Android");
         return super.onUnbind(i);
+    }
+
+    @Override
+    public void onDestroy() {
+        instance = null;
+        Puppet.connected = false;
+        Puppet.line("service destroyed");
+        super.onDestroy();
     }
 
     @Override
@@ -71,7 +90,13 @@ public final class PuppetService extends AccessibilityService {
     static boolean grant(Context c, List<String> keys) {
         PuppetService s = instance;
         if (s == null) return false;
-        s.main.post(() -> s.begin(c, keys));
+        s.main.post(() -> {
+            try {
+                s.begin(c, keys);
+            } catch (Throwable t) {
+                Puppet.line("could not start: " + t);
+            }
+        });
         return true;
     }
 
@@ -84,21 +109,31 @@ public final class PuppetService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent ev) {
-        CharSequence cs = ev.getPackageName();
-        if (cs == null) return;
-        String pkg = cs.toString();
-        if (ev.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !ignoredFront(pkg)) {
-            Puppet.front = pkg;
-            Puppet.frontAt = System.currentTimeMillis();
+        try {
+            CharSequence cs = ev.getPackageName();
+            if (cs == null) return;
+            String pkg = cs.toString();
+            if (ev.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !ignoredFront(pkg)) {
+                Puppet.front = pkg;
+                Puppet.frontAt = System.currentTimeMillis();
+            }
+            if (!PuppetRules.readable(pkg)) return; // every other app's window: its package name and nothing else
+            if (Puppet.expecting() == null && queue == null) return;
+            if (queue != null && PuppetRules.isSettings(pkg)) screenSeen = true;
+            main.removeCallbacks(tick);
+            main.postDelayed(tick, 200);
+        } catch (Throwable t) {
+            Puppet.line("event failed: " + t);
         }
-        if (!PuppetRules.readable(pkg)) return; // every other app's window: its package name and nothing else
-        if (Puppet.expecting() == null && queue == null) return;
-        if (queue != null && PuppetRules.isSettings(pkg)) screenSeen = true;
-        main.removeCallbacks(tick);
-        main.postDelayed(tick, 200);
     }
 
-    private final Runnable tick = this::process;
+    private final Runnable tick = () -> {
+        try {
+            process();
+        } catch (Throwable t) {
+            Puppet.line("step failed: " + t);
+        }
+    };
 
     // ---- reading a window ----
 
@@ -112,6 +147,7 @@ public final class PuppetService extends AccessibilityService {
         final List<Boolean> checkable = new ArrayList<>();
         final List<Boolean> checked = new ArrayList<>();
         final List<AccessibilityNodeInfo> checkNodes = new ArrayList<>();
+        AccessibilityNodeInfo scrollable;
         int count;
 
         Snap(String pkg) {
@@ -140,6 +176,7 @@ public final class PuppetService extends AccessibilityService {
                 checked.add(n.isChecked());
                 checkNodes.add(n);
             }
+            if (scrollable == null && n.isScrollable()) scrollable = n;
             for (int i = 0; i < n.getChildCount(); i++) read(n.getChild(i), depth + 1);
         }
     }
@@ -194,13 +231,15 @@ public final class PuppetService extends AccessibilityService {
     private void next() {
         qi++;
         stage = 0;
+        navStep = 0;
+        scrolls = 0;
         screenSeen = false;
         if (queue == null || qi >= queue.size()) {
             finishRun();
             return;
         }
         Accesses.Access a = queue.get(qi);
-        attempts = SettingsMap.attempts(this, a);
+        attempts = SettingsMap.attempts(this, a, true);
         attemptNo = -1;
         taskStart = System.currentTimeMillis();
         Puppet.line("opening settings for " + a.name);
@@ -210,6 +249,9 @@ public final class PuppetService extends AccessibilityService {
     private void openNextAttempt() {
         if (queue == null) return;
         attemptNo++;
+        navStep = 0;
+        stage = 0;
+        scrolls = 0;
         if (attemptNo >= attempts.size()) {
             endTask("no screen to open", false);
             return;
@@ -230,10 +272,14 @@ public final class PuppetService extends AccessibilityService {
 
     /** A screen that opens shows up as a settings window; one that does not gets the next way. */
     private void checkOpened() {
-        if (queue == null || qi >= queue.size()) return;
-        if (!screenSeen && System.currentTimeMillis() - attemptAt >= SCREEN_OPEN_MS) {
-            Puppet.line("  nothing appeared, trying another way");
-            openNextAttempt();
+        try {
+            if (queue == null || qi >= queue.size()) return;
+            if (!screenSeen && System.currentTimeMillis() - attemptAt >= SCREEN_OPEN_MS) {
+                Puppet.line("  nothing appeared, trying another way");
+                openNextAttempt();
+            }
+        } catch (Throwable t) {
+            Puppet.line("check failed: " + t);
         }
     }
 
@@ -246,6 +292,21 @@ public final class PuppetService extends AccessibilityService {
         }
         if (now - taskStart > STEP_TIMEOUT_MS) {
             endTask("timed out after " + STEP_TIMEOUT_MS / 1000 + " s", false);
+            return;
+        }
+        SettingsMap.Attempt at = attempts.get(attemptNo);
+        // clicking through the menus: Apps, Special app access, this access's entry
+        if (at.nav != null && navStep < at.nav.length) {
+            int i = PuppetRules.pickLabel(s.texts, at.nav[navStep]);
+            if (i >= 0) {
+                Puppet.line("  menu: \"" + s.texts.get(i) + "\"");
+                click(s.textNodes.get(i));
+                navStep++;
+                scrolls = 0;
+            } else if (s.scrollable != null && scrolls < 8) { // further down the list
+                scrolls++;
+                s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            }
             return;
         }
         if (a.key.equals("battery")) {
@@ -274,6 +335,11 @@ public final class PuppetService extends AccessibilityService {
             stage = sw != null ? 2 : 1;
             return;
         }
+        if (row < 0 && stage == 0 && s.scrollable != null && scrolls < 8) { // our app is further down the list
+            scrolls++;
+            s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            return;
+        }
         int off = PuppetRules.pickSwitchOff(s.checkable, s.checked);
         if (off >= 0 && stage != 2) {
             Puppet.line("  switching on a switch on this screen");
@@ -297,10 +363,10 @@ public final class PuppetService extends AccessibilityService {
         Accesses.Access a = queue.get(qi);
         Puppet.line(a.name + ": " + result);
         report.add((ok ? "✓ " : "✗ ") + a.name + (ok ? "" : " (" + result + ")"));
-        // back out of the screens that were opened: the list, and the page opened from it
-        performGlobalAction(GLOBAL_ACTION_BACK);
-        if (stage >= 1) main.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), 400);
-        main.postDelayed(this::next, 1200);
+        // back out of the screens that were opened
+        int backs = 1 + Math.min(4, navStep + (stage >= 1 ? 1 : 0));
+        for (int i = 0; i < backs; i++) main.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), i * 400L);
+        main.postDelayed(this::next, backs * 400L + 800L);
     }
 
     private void finishRun() {

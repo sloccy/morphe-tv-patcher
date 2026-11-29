@@ -69,8 +69,9 @@ switched on and no pairing key that expires.
    handed the Telegram bot token; the page has no login either, so keep the network trusted.
 
 An existing TV that was set up over ADB keeps its apps and its device: it is matched by its address, and
-the first update of each app asks for one confirmation on the TV (Android only updates silently what the
-app installed itself). Open TV Patcher and press **Confirm**.
+the first update of each app needs one confirmation from Android (it only updates silently what the
+app installed itself). There is no button for that: TV Patcher starts Android's own screen itself, and with
+**Operate the TV for you** on, presses it.
 
 **What happens after that.** Every hour (set `AGENT_INTERVAL`, or change it on the TV) the app asks the
 server for its list. For each app it works out what is installed with the same identity the server
@@ -85,10 +86,12 @@ one request open to the server (a small foreground service, switchable in its Se
 seconds. A TV in deep standby hears about it at its next scheduled check (at most the interval, an hour by
 default) and when it is turned on. The page shows when each TV last checked in and what it said.
 
-**What still needs somebody at the TV.** Android always asks before it uninstalls, so an app that has to
-be removed first (the older build is installed, or it was signed with another key: the usual case for
-an app installed by Morphe Manager) waits as **Confirm** on the TV, and a Telegram message says so.
-That is the only case that needs a remote; it is also why `allow_uninstall: false` still works.
+**What Android still insists on asking.** Android always shows a screen before an uninstall and before an app's
+first install. TV Patcher starts it by itself (from the background when it has **Display over other apps**, or
+whenever the app is open or the TV is turned on) and, with **Operate the TV for you** on, presses it. An app
+that has to be removed first (the older build is installed, or it was signed with another key: the usual case
+for an app installed by Morphe Manager) is removed this way, which logs you out of it, and a Telegram message
+says so; `allow_uninstall: false` still keeps an app from ever being removed.
 
 **Telegram comes from the TV.** The server gives each TV the bot token and chat id when you approve it,
 so messages arrive even when the server is down. A check that fails (server unreachable three checks in
@@ -101,17 +104,19 @@ next check. **Ask for log** on a TV's card (or **Send the debug log** under Logs
 demand; **View log** shows the last one on this page. The bot token is stored on the TV in the app's
 private storage; use a bot made for this if that matters to you.
 
-**On the TV.** Status (what is installed, what was wanted, the last check), **Check now**, **Confirm**,
+**On the TV.** Status (what is installed, what was wanted, the last check), **Check now**,
 Settings (check interval, install while playing, Telegram on/off/test/own bot, permissions, server,
-unpair) and Logs. The page and the TV both show the setting in force; one set on the TV wins.
+unpair) and Logs. The page and the TV both show the setting in force; one set on the TV wins. Press OK on an
+app in the list to install it again from the server's copy (to try the flow, or to put an app right).
 
 **Operating the TV (optional, the deep access).** Android only lets an app press buttons in other screens
 through an **Accessibility Service**, and there is no way to switch one on without a person: in the TV app,
 Settings → All permissions and access → **Operate the TV for you** opens Android's Accessibility screen
-(on Android 13+ a sideloaded app may need App info → ⋮ → *Allow restricted settings* first). Once on, it:
+(on Android 13+ a sideloaded app is blocked from this until it is allowed: the row says so, and **Lift the restriction**
+reinstalls TV Patcher as if from a store; or Settings → Apps → TV Patcher → menu → *Allow restricted settings*). Once on, it:
 
 - presses the system installer's confirmation for an install or uninstall **TV Patcher itself just started**
-  (so no more **Confirm**, including the first update of apps installed the old way, which Android only
+  (so nothing to confirm, including the first update of apps installed the old way, which Android only
   updates silently once the updating app is the one that installed them); it does this only while it is
   expecting that dialog, only if the dialog names that app, and never presses Open, Cancel or Don't install;
 - walks Android's own settings screens for this app and switches its accesses on (**Switch everything on by

@@ -28,6 +28,8 @@ final class Accesses {
         final List<Intent> intents = new ArrayList<>();
         final String pattern;     // regex on the class names of settings activities
         final boolean puppetable; // the puppeteer can flip it by itself once it is switched on
+        String path = "";         // where a person finds it in Settings, for when no screen will open
+        String[] nav = null;      // the menu entries the puppeteer clicks through from Settings' front page
 
         Access(String key, String name, String why, Predicate<Context> granted, String pattern, boolean puppetable) {
             this.key = key;
@@ -40,6 +42,17 @@ final class Accesses {
 
         Access intent(Intent i) {
             intents.add(i);
+            return this;
+        }
+
+        Access path(String p) {
+            path = p;
+            return this;
+        }
+
+        /** The menu entries, as keywords, from Settings' front page down to this access's own entry. */
+        Access nav(String... steps) {
+            nav = steps;
             return this;
         }
     }
@@ -63,35 +76,41 @@ final class Accesses {
         l.add(new Access("puppet", "Operate the TV for you", "lets TV Patcher press the install confirmations for its own updates and switch on its own settings",
                 x -> Puppet.connected || puppetEnabled(x), "Accessibility", false)
                 .intent(new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra("android.intent.extra.COMPONENT_NAME", SERVICE))
-                .intent(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                .intent(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                .path("Settings → Device Preferences → Accessibility → TV Patcher"));
         l.add(new Access("install", "Install apps", "needed to install the updates", DeviceFacts::canInstall,
                 "ExternalSources|InstallUnknown|ManageAppExternal", true)
-                .intent(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, me)));
+                .intent(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, me))
+                .path("Settings → Apps → Special app access → Install unknown apps").nav("apps", "special app access", "install unknown"));
         l.add(new Access("usage", "Usage access", "sees which app is in front, so that one is not updated while you are in it",
                 DeviceFacts::usageAccess, "UsageAccess|UsageStats", true)
-                .intent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, me)).intent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+                .intent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, me)).intent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                .path("Settings → Apps → Special app access → Usage access").nav("apps", "special app access", "usage access"));
         l.add(new Access("battery", "Battery optimisation", "lets checks run while the TV rests", DeviceFacts::batteryExempt,
                 "HighPower|BatteryOptim|IgnoreBattery", true)
                 .intent(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                .intent(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, me)));
-        l.add(new Access("hibernation", "Keep when unused", "stops Android pausing the app if nobody opens it for months",
-                DeviceFacts::hibernationExempt, "AutoRevoke|Hibernat|UnusedApp", true)
-                .intent(new Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, me)));
+                .intent(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, me))
+                .path("Settings → Apps → Special app access → Battery optimization").nav("apps", "special app access", "battery optimi"));
         l.add(new Access("notifications", "Notifications", "the small “waiting for updates” notice", DeviceFacts::notificationsAllowed,
                 "AppNotification|NotificationSettings", false)
-                .intent(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg)));
+                .intent(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
+                .path("Settings → Apps → TV Patcher → Notifications"));
         l.add(new Access("overlay", "Display over other apps", "lets it show a confirmation on top of whatever is on screen",
                 DeviceFacts::canDrawOverlays, "Overlay|DrawOverApps|SystemAlertWindow", true)
-                .intent(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me)));
+                .intent(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me))
+                .path("Settings → Apps → Special app access → Display over other apps").nav("apps", "special app access", "display over"));
         l.add(new Access("alarms", "Exact alarms", "wakes a resting TV on time for its check", DeviceFacts::canScheduleExactAlarms,
                 "AlarmsAndReminders|ScheduleExactAlarm", true)
-                .intent(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, me)));
+                .intent(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, me))
+                .path("Settings → Apps → Special app access → Alarms & reminders").nav("apps", "special app access", "alarms"));
         l.add(new Access("write", "Modify system settings", "for a future setting that needs it", DeviceFacts::canWriteSettings,
                 "WriteSettings|ModifySystem", true)
-                .intent(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, me)));
+                .intent(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, me))
+                .path("Settings → Apps → Special app access → Modify system settings").nav("apps", "special app access", "modify system"));
         l.add(new Access("data", "Unrestricted data", "keeps Data Saver from blocking checks in the background", DeviceFacts::backgroundDataAllowed,
                 "DataSaver|RestrictBackground|UnrestrictedData", true)
-                .intent(new Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, me)));
+                .intent(new Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, me))
+                .path("Settings → Apps → Special app access → Unrestricted data usage").nav("apps", "special app access", "unrestricted data"));
         l.add(new Access("appinfo", "App info", "Android's own page for this app, where every other switch lives", x -> true,
                 "InstalledAppDetails|AppInfo", false)
                 .intent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me)));

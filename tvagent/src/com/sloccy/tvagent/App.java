@@ -16,6 +16,7 @@ public final class App extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        Puppet.init(this);
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         final File f = new File(getFilesDir(), "crash.txt");
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {

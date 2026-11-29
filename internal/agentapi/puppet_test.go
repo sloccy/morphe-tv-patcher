@@ -61,6 +61,16 @@ public class Main {
     p("switch_off", PuppetRules.pickSwitchOff(Arrays.asList(false, true, true), Arrays.asList(false, true, false)));
     p("no_switch_off", PuppetRules.pickSwitchOff(Arrays.asList(true, true), Arrays.asList(true, true)));
     p("battery_choice", PuppetRules.pickUnrestricted(L("Optimize", "Don’t optimize")));
+    p("label_exact_wins", PuppetRules.pickLabel(L("Apps", "All apps", "Special app access"), "special app access"));
+    p("label_contains", PuppetRules.pickLabel(L("Battery optimization", "Usage access"), "battery optimi"));
+    p("label_spelling", PuppetRules.pickLabel(L("Battery optimisation"), "battery optimi"));
+    p("label_prefers_exact", PuppetRules.pickLabel(L("See all apps", "Apps"), "apps"));
+    p("label_none", PuppetRules.pickLabel(L("Network", "Sound"), "apps"));
+    p("restricted_old_android", PuppetRules.restricted(31, 1));
+    p("restricted_allowed", PuppetRules.restricted(34, 0));
+    p("restricted_ignored", PuppetRules.restricted(34, 1));
+    p("restricted_errored", PuppetRules.restricted(34, 2));
+    p("restricted_unknown", PuppetRules.restricted(34, 3));
     p("readable_installer", PuppetRules.readable(PI));
     p("readable_netflix", PuppetRules.readable("com.netflix.ninja"));
     p("readable_tv_settings", PuppetRules.readable("com.android.tv.settings"));
@@ -80,7 +90,10 @@ public class Main {
 		"open_is_never_pressed": "-1", "play_protect_by_package": "1", "dont_install_is_never_pressed": "-1",
 		"uninstall_ok": "1", "uninstall_does_not_press_update": "-1", "positive_id_but_cancel_text": "-1",
 		"tiny_label_does_not_match_everything": "-1", "row": "1", "no_row": "-1", "switch_off": "2", "no_switch_off": "-1",
-		"battery_choice": "1", "readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
+		"battery_choice":   "1",
+		"label_exact_wins": "2", "label_contains": "0", "label_spelling": "0", "label_prefers_exact": "1", "label_none": "-1",
+		"restricted_old_android": "not applicable", "restricted_allowed": "allowed", "restricted_ignored": "blocked",
+		"restricted_errored": "blocked", "restricted_unknown": "unknown", "readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
 	}
 	seen := map[string]string{}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(got)), "\n") {

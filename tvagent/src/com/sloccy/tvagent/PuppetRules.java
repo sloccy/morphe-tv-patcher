@@ -101,6 +101,35 @@ final class PuppetRules {
         return -1;
     }
 
+    /**
+     * The entry on a settings list that is this step of a path (such as "Special app access"): the one whose text is exactly
+     * that, else the first that contains it, ignoring case. A keyword rather than the whole label lets "Battery optimi"
+     * match both "optimization" and "optimisation".
+     */
+    static int pickLabel(List<String> texts, String keyword) {
+        String want = norm(keyword);
+        if (want.isEmpty()) return -1;
+        for (int i = 0; i < texts.size(); i++) {
+            if (norm(texts.get(i)).equals(want)) return i;
+        }
+        for (int i = 0; i < texts.size(); i++) {
+            if (norm(texts.get(i)).contains(want)) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * What Android's "restricted settings" check says about this app, in words. mode is the AppOps answer for
+     * "android:access_restricted_settings": 0 allowed, 1 ignored, 2 errored, anything else unknown. Before Android 13
+     * there is no such restriction.
+     */
+    static String restricted(int sdk, int mode) {
+        if (sdk < 33) return "not applicable";
+        if (mode == 0) return "allowed";
+        if (mode == 1 || mode == 2) return "blocked";
+        return "unknown";
+    }
+
     /** The first switch or checkbox that is off, or -1. */
     static int pickSwitchOff(List<Boolean> checkable, List<Boolean> checked) {
         for (int i = 0; i < checkable.size(); i++) {

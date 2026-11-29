@@ -384,7 +384,7 @@ function agentLine(dev) {
     "TV app " + (a.version ? "v" + a.version + " " : "") + seen + (r.result ? " · " + (bad ? r.result : "all good") : "") +
     (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : "") + prep +
     (r.late_minutes ? " · checks are running " + Math.round(r.late_minutes / 60 * 10) / 10 + " h late (Android is deferring them" + (r.standby_bucket >= 40 ? ": the app is in its “rare” standby bucket" : "") + ")" : ""),
-    (r.pending || []).length ? h("ul", {}, r.pending.map(p => h("li", { class: "warn" }, p.reason + " (open TV Patcher on the TV and press Confirm)"))) : null);
+    (r.pending || []).length ? h("ul", {}, r.pending.map(p => h("li", { class: "warn" }, p.reason))) : null);
 }
 
 async function doSendLog(dev) {

@@ -71,7 +71,10 @@ final class DeviceFacts {
         b.append("may install apps: ").append(c.getPackageManager().canRequestPackageInstalls()).append('\n');
         b.append("playing now: ").append(playing(c)).append('\n');
         boolean usage = usageAccess(c);
-        b.append("puppeteer (accessibility service): ").append(Puppet.connected ? "running, app in front: " + Puppet.front : "off").append('\n');
+        b.append("puppeteer (accessibility service): ").append(Puppet.connected ? "running, app in front: " + Puppet.front : "not running")
+                .append(", in Android's enabled list: ").append(Accesses.puppetEnabled(c))
+                .append(", restricted settings: ").append(restrictedSettings(c))
+                .append(", installed by: ").append(installer(c)).append('\n');
         b.append("usage access: ").append(usage).append(usage ? ", app in front: " + foregroundPackage(c) : " (updates wait while anything plays)").append('\n');
         b.append("unused-app hibernation exempt: ").append(hibernationExempt(c)).append('\n');
         b.append("access: install apps ").append(canInstall(c)).append(", usage ").append(usage)
@@ -184,6 +187,28 @@ final class DeviceFacts {
             return c.getPackageManager().isAutoRevokeWhitelisted();
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** What Android's "restricted settings" check says about this app: allowed, blocked, unknown or not applicable (before Android 13). */
+    static String restrictedSettings(Context c) {
+        int mode = -1;
+        try {
+            AppOpsManager ops = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+            mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), c.getPackageName());
+        } catch (Exception ignored) {
+            // an Android that does not know the check
+        }
+        return PuppetRules.restricted(Build.VERSION.SDK_INT, mode);
+    }
+
+    /** The package that installed this app, or "unknown". */
+    static String installer(Context c) {
+        try {
+            String by = c.getPackageManager().getInstallSourceInfo(c.getPackageName()).getInstallingPackageName();
+            return by == null ? "none (a file)" : by;
+        } catch (Exception e) {
+            return "unknown";
         }
     }
 

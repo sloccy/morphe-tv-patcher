@@ -1,5 +1,10 @@
 package com.sloccy.tvagent;
 
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 
 /**
@@ -21,6 +26,13 @@ final class Puppet {
     private static volatile PuppetRules.Expect expectation;
     private static final ArrayDeque<String> RING = new ArrayDeque<>();
     private static final int RING_MAX = 300;
+    private static final long FILE_MAX = 64 * 1024;
+    private static volatile File file;
+
+    /** Where the service's history is kept, so it survives the process being restarted (which is when it is most wanted). */
+    static void init(Context c) {
+        if (file == null) file = new File(c.getApplicationContext().getFilesDir(), "puppet.log");
+    }
 
     /** The app is about to ask the system to install (or uninstall) pkg: its confirmation may be pressed for the next 3 minutes. */
     static void expect(String kind, String pkg, String label) {
@@ -42,17 +54,39 @@ final class Puppet {
         AgentLog l = sink;
         if (l != null) l.line("puppet: " + s);
         synchronized (RING) {
-            RING.addLast(System.currentTimeMillis() + " " + s);
+            String stamped = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + s;
+            RING.addLast(stamped);
             while (RING.size() > RING_MAX) RING.removeFirst();
+            File f = file;
+            if (f == null) return;
+            try {
+                if (f.length() > FILE_MAX) { // keep the newest half
+                    byte[] all = Files.readAllBytes(f.toPath());
+                    Files.write(f.toPath(), java.util.Arrays.copyOfRange(all, all.length / 2, all.length));
+                }
+                try (FileWriter w = new FileWriter(f, true)) {
+                    w.write(stamped + "\n");
+                }
+            } catch (Exception ignored) {
+                // the history is a convenience; losing a line is better than failing
+            }
         }
     }
 
     /** What the service has seen and done since the app last asked, oldest first. */
     static String recent() {
-        StringBuilder b = new StringBuilder();
         synchronized (RING) {
+            File f = file;
+            if (f != null && f.exists()) {
+                try {
+                    return new String(Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                } catch (Exception ignored) {
+                    // fall back to what this process remembers
+                }
+            }
+            StringBuilder b = new StringBuilder();
             for (String s : RING) b.append(s).append('\n');
+            return b.toString();
         }
-        return b.toString();
     }
 }

@@ -29,10 +29,16 @@ final class SettingsMap {
     static final class Attempt {
         final String how;
         final Intent intent;
+        final String[] nav; // menu entries to click through after opening (the puppeteer only)
 
         Attempt(String how, Intent intent) {
+            this(how, intent, null);
+        }
+
+        Attempt(String how, Intent intent, String[] nav) {
             this.how = how;
             this.intent = intent;
+            this.nav = nav;
         }
     }
 
@@ -72,6 +78,14 @@ final class SettingsMap {
 
     /** The ways to open an access, best first: the standard screens, then what this TV was found to have, then App info. */
     static List<Attempt> attempts(Context c, Accesses.Access a) {
+        return attempts(c, a, false);
+    }
+
+    /**
+     * forPuppet adds the way only the accessibility service can do: open Settings and click through its menus.
+     * Without it, the last resort just opens Settings' front page, and the path to follow is shown to the person.
+     */
+    static List<Attempt> attempts(Context c, Accesses.Access a, boolean forPuppet) {
         List<Attempt> out = new ArrayList<>();
         for (Intent i : a.intents) {
             if (resolves(c, i)) out.add(new Attempt("the standard screen", i));
@@ -84,6 +98,21 @@ final class SettingsMap {
         if (!a.key.equals("appinfo")) {
             Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me);
             if (resolves(c, info)) out.add(new Attempt("the app's info page", info));
+        }
+        if (a.nav != null) {
+            // special accesses live under Apps -> Special app access, not under the app itself
+            Pattern special = Pattern.compile("SpecialAccess|SpecialApp", Pattern.CASE_INSENSITIVE);
+            for (String s : screens(c)) {
+                int slash = s.indexOf('/');
+                if (special.matcher(s.substring(slash + 1)).find()) {
+                    out.add(new Attempt("the Special app access list", new Intent().setComponent(new ComponentName(s.substring(0, slash), s.substring(slash + 1)))));
+                }
+            }
+            Intent home = new Intent(Settings.ACTION_SETTINGS);
+            if (resolves(c, home)) {
+                if (forPuppet) out.add(new Attempt("clicking through the Settings menus", home, a.nav));
+                else out.add(new Attempt("Settings (follow the path shown)", home));
+            }
         }
         return out;
     }
