@@ -187,14 +187,9 @@ type Install struct {
 
 // DeviceInfo is what we learned about a device the last time we reached it.
 type DeviceInfo struct {
-	ABIs     []string `json:"abis"` // in order of preference, as the device reports them
-	SDK      int      `json:"sdk"`
-	SeenAt   string   `json:"seen_at"`
-	PairedAt string   `json:"paired_at,omitempty"` // set when pairing from the page succeeded
-	Helper   string   `json:"helper,omitempty"`    // version of the boot helper app on the device
-	// KeyExpiry is the device's adb_allowed_connection_time. "0" means Android never drops this
-	// server's pairing key; anything else is how long an unused key lives (7 days by default).
-	KeyExpiry string `json:"key_expiry,omitempty"`
+	ABIs   []string `json:"abis"` // in order of preference, as the device reports them
+	SDK    int      `json:"sdk"`
+	SeenAt string   `json:"seen_at"`
 }
 
 type stateFile struct {
@@ -210,7 +205,6 @@ type Store struct {
 	dir      string
 	settings Settings
 	state    stateFile
-	ports    map[string]int
 	// agents are the apps on the TVs that pull their updates; enrollments are TVs waiting for the
 	// person to type the code they show (kept in memory only: a restart just starts the pairing again).
 	agents      agentFile
@@ -226,8 +220,8 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, ports: map[string]int{}, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}, kicks: map[string]int{}, kickCh: map[string]chan struct{}{}}
-	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state, "adb_ports.json": &s.ports,
+	s := &Store{dir: dir, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}, kicks: map[string]int{}, kickCh: map[string]chan struct{}{}}
+	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state,
 		"agents.json": &s.agents} {
 		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // our own data directory
 		if errors.Is(err, os.ErrNotExist) {
@@ -240,6 +234,7 @@ func Open(dir string) (*Store, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
+	_ = os.Remove(filepath.Join(dir, "adb_ports.json")) // from when the server connected to the TVs itself
 	if s.state.Apps == nil {
 		s.state.Apps = map[string]*AppState{}
 	}
@@ -289,8 +284,7 @@ var numeric = regexp.MustCompile(`^[0-9.]+$`)
 
 var packageRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
 
-// ValidPackage accepts an Android package name and nothing else: the name reaches adb command
-// lines and file paths, so a shell metacharacter or a ".." in it must never get that far.
+// ValidPackage accepts an Android package name and nothing else: the name reaches file paths, so a shell metacharacter or a ".." in it must never get that far.
 func ValidPackage(p string) bool { return len(p) <= 200 && packageRE.MatchString(p) }
 
 // Settings returns a deep copy.
@@ -416,7 +410,6 @@ func (s *Store) RemoveDevice(id string) error {
 			delete(s.state.Installs, k)
 		}
 	}
-	delete(s.ports, id)
 	delete(s.state.Devices, id)
 	delete(s.agents.Agents, id)
 	for k := range s.agents.Desired {
@@ -429,9 +422,6 @@ func (s *Store) RemoveDevice(id string) error {
 		return err
 	}
 	if err := s.write("state.json", s.state); err != nil {
-		return err
-	}
-	if err := s.write("adb_ports.json", s.ports); err != nil {
 		return err
 	}
 	return s.write("settings.json", s.settings)
@@ -931,13 +921,10 @@ func (s *Store) DeviceInfo(dev string) (DeviceInfo, bool) {
 	return out, true
 }
 
-// SetDeviceInfo records a device's CPU list and Android level (keeping when it was paired).
+// SetDeviceInfo records a device's CPU list and Android level.
 func (s *Store) SetDeviceInfo(dev string, in DeviceInfo) error {
 	return s.UpdateDeviceInfo(dev, func(d *DeviceInfo) {
 		d.ABIs, d.SDK, d.SeenAt = in.ABIs, in.SDK, in.SeenAt
-		if in.PairedAt != "" {
-			d.PairedAt = in.PairedAt
-		}
 	})
 }
 
@@ -970,22 +957,4 @@ func (s *Store) SetLastProfile(p string) error {
 	}
 	s.state.LastProfile = p
 	return s.write("state.json", s.state)
-}
-
-// Port / SetPort remember the last working wireless-debugging port for a device.
-func (s *Store) Port(dev string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ports[dev]
-}
-
-// SetPort saves it.
-func (s *Store) SetPort(dev string, port int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ports[dev] == port {
-		return nil
-	}
-	s.ports[dev] = port
-	return s.write("adb_ports.json", s.ports)
 }

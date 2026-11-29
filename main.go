@@ -2,7 +2,6 @@
 //
 //	tv-patcher run          web page + scheduler (the container default)
 //	tv-patcher once         one pass now, print the results
-//	tv-patcher pair         register a device (command-line alternative to the web page)
 //	tv-patcher fetch        download and verify one app (debugging / CI)
 //	tv-patcher resolve      find the APKMirror page for apps without downloading (CI)
 //	tv-patcher digest       what an APK installs, to compare two builds (debugging)
@@ -26,7 +25,6 @@ import (
 	"time"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
-	"github.com/sloccy/morphe-tv-patcher/internal/adb"
 	"github.com/sloccy/morphe-tv-patcher/internal/agentapi"
 	"github.com/sloccy/morphe-tv-patcher/internal/apk"
 	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
@@ -59,8 +57,6 @@ func main() {
 		err = cmdRun()
 	case "once":
 		err = cmdOnce(args)
-	case "pair":
-		err = cmdPair(args)
 	case "fetch":
 		err = cmdFetch(args)
 	case "resolve":
@@ -72,7 +68,7 @@ func main() {
 	case "version":
 		fmt.Printf("tv-patcher %s (%s)\n", version, commit)
 	default:
-		err = fmt.Errorf("unknown command %q (run, once, pair, fetch, resolve, digest, healthcheck, version)", cmd)
+		err = fmt.Errorf("unknown command %q (run, once, fetch, resolve, digest, healthcheck, version)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -170,10 +166,8 @@ func setup() (*app, error) {
 		PackageOf: verify.PackageOf,
 	}
 	tg := &notify.Telegram{Token: cfg.TelegramToken, Chat: cfg.TelegramChat}
-	ac := adb.New()
-	ac.ScanLo, ac.ScanHi = cfg.ScanLo, cfg.ScanHi
 	a.tg = tg
-	a.runner = runner.New(cfg, a.st, ac, deps, tg.Send)
+	a.runner = runner.New(cfg, a.st, deps, tg.Send)
 	return a, nil
 }
 
@@ -234,7 +228,7 @@ func cmdOnce(args []string) error {
 	device := fs.String("device", "", "only this device id")
 	force := fs.Bool("force", false, "reinstall even if up to date")
 	dry := fs.Bool("dry-run", false, "patch but do not install")
-	noDev := fs.Bool("no-device", false, "do not use adb at all (patch only)")
+	noDev := fs.Bool("no-device", false, "patch only: build the apps but record nothing for any TV")
 	abiList := fs.String("abi", "", "CPU list to build for with --no-device, in order of preference (default armeabi-v7a,armeabi)")
 	source := fs.String("source", "", "with --no-device: the patch source id (default: the default source)")
 	var apps listFlag
@@ -260,40 +254,6 @@ func cmdOnce(args []string) error {
 	}
 	if bad {
 		return errors.New("some apps failed")
-	}
-	return nil
-}
-
-func cmdPair(args []string) error {
-	fs := flag.NewFlagSet("pair", flag.ExitOnError)
-	device := fs.String("device", "", "device id (default: the only device)")
-	port := fs.Int("pair-port", 0, "port shown in the TV's pairing dialog")
-	code := fs.String("code", "", "6-digit pairing code")
-	_ = fs.Parse(args)
-	a, err := setup()
-	if err != nil {
-		return err
-	}
-	devs := a.st.Settings().Devices
-	var dev store.Device
-	for _, d := range devs {
-		if *device == d.ID || (*device == "" && len(devs) == 1) {
-			dev = d
-		}
-	}
-	if dev.ID == "" {
-		return errors.New("choose a device with --device (add it in the web page first)")
-	}
-	if *port == 0 || *code == "" {
-		return errors.New("usage: pair --device ID --pair-port PORT --code 123456")
-	}
-	cpu, err := a.runner.PairDevice(context.Background(), dev, *port, *code)
-	if err != nil {
-		return err
-	}
-	fmt.Println("paired with", dev.Host)
-	if info, ok := a.st.DeviceInfo(dev.ID); ok && cpu {
-		fmt.Println("CPU:", strings.Join(info.ABIs, ", "))
 	}
 	return nil
 }

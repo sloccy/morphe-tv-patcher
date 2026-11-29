@@ -6,7 +6,6 @@ package runner
 // two identities: a build key (what goes into patching) and apk.ContentID (what came out of it).
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -97,20 +96,6 @@ func contentID(pkg, out string) string {
 		return ""
 	}
 	return id
-}
-
-// stillThere says whether the app a record describes is really on the TV. It never connects: a
-// run that is not connected to this TV goes by the record, exactly as the up-to-date check does.
-func (r *Runner) stillThere(ctx context.Context, c *conn, in store.Install, pkg string) bool {
-	if !c.connected {
-		return true
-	}
-	ip := in.InstalledPackage
-	if ip == "" {
-		ip = pkg
-	}
-	v, _ := r.ADB.InstalledVersion(ctx, c.serial, ip)
-	return v != ""
 }
 
 // An install recorded before any of this existed has no ContentID, and there is no safe way to

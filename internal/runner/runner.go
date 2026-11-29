@@ -17,9 +17,7 @@ import (
 	"time"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
-	"github.com/sloccy/morphe-tv-patcher/internal/adb"
 	"github.com/sloccy/morphe-tv-patcher/internal/config"
-	"github.com/sloccy/morphe-tv-patcher/internal/helper"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 	"github.com/sloccy/morphe-tv-patcher/internal/sources"
@@ -27,34 +25,6 @@ import (
 )
 
 const day = 24 * time.Hour
-
-// ADB is the part of the adb client the runner uses.
-type ADB interface {
-	Connect(ctx context.Context, host string, known ...int) (int, error)
-	// ConnectPort makes one attempt at one port and nothing more.
-	ConnectPort(ctx context.Context, host string, port int) error
-	// ConnectWithFallback tries fallback (the plain fixed port) only after known, mDNS and the scan failed.
-	ConnectWithFallback(ctx context.Context, host string, fallback int, known ...int) (int, error)
-	ABIs(ctx context.Context, serial string) ([]string, error)
-	SDK(ctx context.Context, serial string) (int, error)
-	InstalledVersion(ctx context.Context, serial, pkg string) (string, error)
-	Install(ctx context.Context, serial, apk string) (bool, string)
-	Pull(ctx context.Context, serial, devicePath, localPath string) error
-	Uninstall(ctx context.Context, serial, pkg string) error
-	Shell(ctx context.Context, serial, cmd string) (string, error)
-	Playing(ctx context.Context, serial string) (bool, error)
-	Reachable(ctx context.Context, host string, known ...int) (int, bool)
-	// Probe is Reachable without the port scan, cheap enough to repeat every few minutes.
-	Probe(ctx context.Context, host string, known ...int) (int, bool)
-	Pair(ctx context.Context, host string, pairPort int, code string) error
-	PairingPort(ctx context.Context, host string) int
-	ConnectedPort(ctx context.Context, host string) int
-	// LivePort is the port the adb server already has a working connection to host on (0 = none),
-	// preferring prefer. It sends nothing to the TV.
-	LivePort(ctx context.Context, host string, avoid int) int
-	TCPIP(ctx context.Context, serial string, port int) error
-	ResetServer(ctx context.Context) error
-}
 
 // Deps are the outside world; tests replace them. Patch sources are passed in so each
 // repository gets its own release, bundle and app list.
@@ -82,7 +52,7 @@ type Options struct {
 	Force    bool     // reinstall even if up to date
 	Manual   bool     // started from the page (Run now): connect to the TVs and check what is really installed
 	DryRun   bool     // patch but do not install
-	NoDevice bool     // do not touch adb at all (implies DryRun)
+	NoDevice bool     // build only: record nothing for any TV (implies DryRun)
 	ABIs     []string // with NoDevice: the CPU list to build for (default 32-bit)
 	Source   string   // with NoDevice: the patch source id (default: the default source)
 }
@@ -121,20 +91,15 @@ type Status struct {
 	Results    []Result       `json:"results"`
 	// Steps says what the run is doing for each device id right now, while it runs.
 	Steps map[string]string `json:"steps,omitempty"`
-	// Reach is how each device id could be reached the last time the watch looked.
-	Reach map[string]Reach `json:"reach,omitempty"`
 }
 
 // Runner holds the long-lived pieces.
 type Runner struct {
 	Cfg    config.Config
 	Store  *store.Store
-	ADB    ADB
 	Deps   Deps
 	Notify func(ctx context.Context, text string)
 	Now    func() time.Time
-	// Sleep waits between connect rounds; false means ctx ended first. Tests replace it.
-	Sleep func(ctx context.Context, d time.Duration) bool
 
 	mu        sync.Mutex
 	status    Status
@@ -142,27 +107,12 @@ type Runner struct {
 	listCache map[string]*patches.List // "<id>@<tag>@<repo>" -> parsed list, so a release is read once
 	wake      chan Options
 	learn     learner
-	watching  watchState
-	// reconnectPause is the wait between tries to reach adbd after it was restarted on the fixed port.
-	reconnectPause time.Duration
 }
 
 // New makes a Runner.
-func New(cfg config.Config, st *store.Store, a ADB, d Deps, notify func(context.Context, string)) *Runner {
-	return &Runner{Cfg: cfg, Store: st, ADB: a, Deps: d, Notify: notify, Now: time.Now, Sleep: sleep, wake: make(chan Options, 1),
-		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{},
-		reconnectPause: 2 * time.Second}
-}
-
-func sleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
+func New(cfg config.Config, st *store.Store, d Deps, notify func(context.Context, string)) *Runner {
+	return &Runner{Cfg: cfg, Store: st, Deps: d, Notify: notify, Now: time.Now, wake: make(chan Options, 1),
+		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{}}
 }
 
 // Status returns a copy of the current status.
@@ -175,7 +125,6 @@ func (r *Runner) Status() Status {
 	if s.Steps != nil {
 		s.Steps = maps.Clone(s.Steps)
 	}
-	s.Reach = maps.Clone(s.Reach)
 	return s
 }
 
@@ -286,104 +235,6 @@ func (r *Runner) CheckRepo(ctx context.Context, repo string, prerelease bool) er
 	return nil
 }
 
-// helperStep keeps the boot helper current on a reachable device and reports it as a result line
-// only when it changed something or failed. It never stops the app updates.
-func (r *Runner) helperStep(ctx context.Context, c *conn) []Result {
-	res, err := r.ensureHelper(ctx, c)
-	key := "helper:" + c.dev.ID
-	line := Result{Device: c.dev.Name, Package: helper.Package, Name: "Boot helper"}
-	switch {
-	case err != nil:
-		line.Message = "boot helper: " + err.Error()
-		line.Short = c.dev.Name + ": boot helper problem: " + brief(err.Error())
-		line.Alert = r.noteFailureAfter(key, err, false, min(2, r.Cfg.FailuresBeforeAlert))
-		return []Result{line}
-	case res.Installed:
-		r.noteRecovered(key)
-		line.OK, line.Changed = true, true
-		how := "updated"
-		if res.Replaced {
-			// Worth saying: it means the app was removed first, so its grant, its Doze exemption
-			// and its jobs were all set up again from nothing.
-			how = "replaced"
-		}
-		line.Message = fmt.Sprintf("%s the boot helper (version %s); it switches Wireless debugging back on after the TV restarts and stops the TV expiring this server's pairing", how, res.Version)
-		return []Result{line}
-	}
-	r.noteRecovered(key)
-	return nil
-}
-
-// DeviceCheck is what a successful connection test found.
-type DeviceCheck struct {
-	Port   int
-	ABIs   []string
-	SDK    int
-	Helper string // "installed (version N)", "not part of this build", or why it failed
-	Tweaks string // what was done about the TV settings, if anything
-	// KeyExpiry is the TV's adb_allowed_connection_time; "0" means the pairing never expires.
-	KeyExpiry string
-	// HelperJobs and HelperLog say whether the boot helper is really working: how many of its two
-	// jobs Android has registered, and the last thing it logged.
-	HelperJobs int
-	HelperLog  string
-}
-
-// TestDevice connects to a device the way a run would (known port, mDNS, port scan) and reads
-// its CPU. The error is plain advice the page can show as it is.
-func (r *Runner) TestDevice(ctx context.Context, d store.Device) (DeviceCheck, error) {
-	c, err := r.connectTries(ctx, d, 1) // one round: the page's button must answer quickly
-	if err != nil {
-		if errors.Is(err, adb.ErrNotPaired) {
-			return DeviceCheck{}, fmt.Errorf("wireless debugging is on, but this server is not paired with %s (the pairing may have been reset). Use Pair… again", d.Name)
-		}
-		return DeviceCheck{}, fmt.Errorf("could not reach %s at %s. The TV may be off or asleep, or Wireless debugging is switched off (a reboot does that): turn it on in Developer options. The pairing is kept", d.Name, d.Host)
-	}
-	r.noteRecovered("device:" + d.ID)
-	chk := DeviceCheck{Port: r.Store.Port(d.ID), ABIs: c.abis, SDK: c.sdk}
-	res, err := r.ensureHelper(ctx, &c)
-	chk.KeyExpiry = res.KeyExpiry
-	switch {
-	case err != nil:
-		chk.Helper = "problem: " + err.Error()
-	case res.Skipped:
-		chk.Helper = "not part of this build"
-	case res.Installed:
-		chk.Helper = "installed just now (version " + res.Version + ")"
-	default:
-		chk.Helper = "installed (version " + res.Version + ")"
-	}
-	st := r.helperState(ctx, &c)
-	chk.HelperJobs, chk.HelperLog = st.Jobs, st.Log
-	// Last, because pinning the port restarts adbd and drops this connection.
-	for _, l := range r.fixedPortStep(ctx, &c, true) {
-		chk.Tweaks = l.Message
-	}
-	return chk, nil
-}
-
-// PairDevice registers this machine with a device's wireless debugging (one time), notes when
-// it was paired, and then reads the device's CPU so the page can use it straight away. Reading
-// the CPU is best effort: the pairing itself already worked if it fails.
-func (r *Runner) PairDevice(ctx context.Context, d store.Device, pairPort int, code string) (cpuKnown bool, err error) {
-	if err := r.ADB.Pair(ctx, d.Host, pairPort, code); err != nil {
-		return false, err
-	}
-	_ = r.Store.UpdateDeviceInfo(d.ID, func(i *store.DeviceInfo) { i.PairedAt = r.Now().Format(time.RFC3339) })
-	// Pairing leaves the adb server knowing the TV's current port, which is almost never the one
-	// on record: without this the next connection dials the old one and looks like a dead TV.
-	if p := r.ADB.ConnectedPort(ctx, d.Host); p > 0 {
-		_ = r.Store.SetPort(d.ID, p)
-	}
-	cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	if _, err := r.connectTries(cctx, d, 1); err != nil {
-		slog.Info("paired, but could not read the device yet", "device", d.Name, "err", err)
-		return false, nil
-	}
-	return true, nil
-}
-
 // Trigger asks the scheduler for a run now. It returns false if one is already queued.
 func (r *Runner) Trigger(o Options) bool {
 	select {
@@ -394,43 +245,22 @@ func (r *Runner) Trigger(o Options) bool {
 	}
 }
 
-// Loop runs once at start-up, then every Interval or when triggered, until ctx ends. Between
-// runs it looks at the TVs every WatchEvery. One goroutine, so a manual and a scheduled run, or
-// either of them and a watch, can never overlap.
+// Loop runs once at start-up, then every Interval or when triggered, until ctx ends. One
+// goroutine, so a manual and a scheduled run can never overlap.
 func (r *Runner) Loop(ctx context.Context) {
 	opts := Options{}
 	for {
 		r.Run(ctx, opts)
-		r.watch(ctx)
 		timer := time.NewTimer(r.Cfg.Interval)
-		var tick <-chan time.Time
-		var ticker *time.Ticker
-		if r.Cfg.WatchEvery > 0 {
-			ticker = time.NewTicker(r.Cfg.WatchEvery)
-			tick = ticker.C
-		}
-		stop := func() {
+		select {
+		case <-ctx.Done():
 			timer.Stop()
-			if ticker != nil {
-				ticker.Stop()
-			}
+			return
+		case opts = <-r.wake:
+			timer.Stop()
+		case <-timer.C:
+			opts = Options{}
 		}
-	wait:
-		for {
-			select {
-			case <-ctx.Done():
-				stop()
-				return
-			case opts = <-r.wake:
-				break wait
-			case <-timer.C:
-				opts = Options{}
-				break wait
-			case <-tick:
-				r.watch(ctx)
-			}
-		}
-		stop()
 	}
 }
 
@@ -477,20 +307,13 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 	return results
 }
 
+// conn is one device's share of a run. A device has an agent (the TV Patcher app on it) or, for a patch-only run,
+// is the empty device.
 type conn struct {
-	dev    store.Device
-	apps   []store.AppChoice // what this device should have (its sets plus its own extras)
-	serial string
-	abis   []string
-	sdk    int
-	// connected is false while the run is planning from what is on record. A TV with no open connection is only
-	// connected to (ensureConn) when something needs it, because every new ADB session makes the
-	// TV show a notice; one the adb server already holds is simply used.
-	connected bool
-	connErr   error    // why connecting failed this run, so it is tried and reported once
-	reported  bool     // the unreachable message has been given for this device
-	extra     []Result // lines from the connection-time steps (boot helper, TV settings)
-	tcpipDue  bool     // adbd must be restarted on the fixed port once the run is done with it
+	dev  store.Device
+	apps []store.AppChoice // what this device should have (its sets plus its own extras)
+	abis []string
+	sdk  int
 	// agent is true for a TV that runs the TV Patcher app: the server never connects to it, it
 	// only records which build the TV should have and the app pulls it.
 	agent bool
@@ -499,76 +322,12 @@ type conn struct {
 	staged map[string]store.Desired
 }
 
-// keyExpirySafety is how long tv-patcher lets a TV go untouched while Android is still counting
-// down to dropping this server's pairing key. Android deletes a key that has not connected for
-// adb_allowed_connection_time, 7 days by default, so a TV whose firmware would not take the
-// helper's "never expire" is connected to well inside that week rather than on its edge.
-const keyExpirySafety = 120 * time.Hour
-
-// verifyDue says whether a scheduled run should connect to this TV just to check what is
-// really installed: when it has not been reached for VerifyEvery, or never. A TV that has not
-// confirmed its pairing keys never expire is reached sooner, whatever VerifyEvery says.
-func (r *Runner) verifyDue(info store.DeviceInfo, known bool) bool {
-	if !known || len(info.ABIs) == 0 {
-		return true
-	}
-	every := r.Cfg.VerifyEvery
-	if info.KeyExpiry != "0" && every > keyExpirySafety {
-		every = keyExpirySafety
-	}
-	seen, err := time.Parse(time.RFC3339, info.SeenAt)
-	return err != nil || r.Now().Sub(seen) > every
-}
-
-// ensureConn connects to the TV once per run, and then runs the steps that belong to a
-// connection: keeping the boot helper current and the TV settings applied.
-func (r *Runner) ensureConn(ctx context.Context, c *conn) error {
-	if c.connected {
-		return nil
-	}
-	if c.connErr != nil {
-		return c.connErr
-	}
-	got, err := r.connect(ctx, c.dev)
-	if err != nil {
-		c.connErr = err
-		return err
-	}
-	c.serial, c.abis, c.sdk, c.connected = got.serial, got.abis, got.sdk, true
-	r.noteRecovered("device:" + c.dev.ID)
-	c.extra = append(c.extra, r.helperStep(ctx, c)...)
-	c.extra = append(c.extra, r.fixedPortStep(ctx, c, false)...)
-	return nil
-}
-
-// deviceDownAlert is how long a TV has to stay unreachable, with no success in between, before
-// tv-patcher sends a message about it.
-const deviceDownAlert = day
-
-// unreachable is the result line for a TV that could not be connected to.
-func (r *Runner) unreachable(d store.Device, err error) Result {
-	// Losing the pairing needs somebody at the TV, so it is said at once and not dressed up as a
-	// TV that might just be asleep.
-	if errors.Is(err, adb.ErrNotPaired) {
-		return Result{Device: d.Name, Alert: r.noteDownFor("device:"+d.ID, err, deviceDownAlert), Short: d.Name + ": no longer paired, pair it again from the page",
-			Message: fmt.Sprintf("%s (%s) answers but no longer accepts this server: pair it again from the page (Pair…). Android drops a pairing key it has not seen for a week, which the boot helper switches off once it is installed.", d.Name, d.Host)}
-	}
-	// A TV that does not answer is only worth a message once it has not answered for a full day.
-	alert := r.noteDownFor("device:"+d.ID, err, deviceDownAlert)
-	tries := ""
-	if n := r.Cfg.ConnectAttempts; n > 1 {
-		tries = fmt.Sprintf(" after %d tries", n)
-	}
-	return Result{Device: d.Name, Alert: alert, Short: d.Name + ": not reachable", Message: fmt.Sprintf("%s (%s) is not reachable%s: %v. If the TV is on, Wireless debugging is off (a restart does that, and so does joining an access point Android has not been told to trust): turn it back on in Developer options and tick \"Always allow on this network\" if asked. The pairing is kept.", d.Name, d.Host, tries, err)}
-}
-
 // appKey is one app from one patch source; devices that picked the same pair share the work.
 type appKey struct{ pkg, src string }
 
 func (r *Runner) pass(ctx context.Context, o Options) []Result {
 	var out []Result
 
-	// connect
 	var conns []conn
 	settings := r.Store.Settings()
 	if o.NoDevice {
@@ -603,31 +362,21 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				r.forgetUnwanted(d.ID, nil) // a TV with nothing selected is wanted nothing (no-op without an agent)
 				continue
 			}
-			info, known := r.Store.DeviceInfo(d.ID)
-			c := conn{dev: d, abis: info.ABIs, sdk: info.SDK}
-			if r.Store.HasAgent(d.ID) {
-				c.agent, c.apps = true, apps
-				if len(c.abis) == 0 {
-					out = append(out, Result{Device: d.Name, Message: d.Name + ": its app has not told the server which CPU it has yet; open TV Patcher on the TV and press Check now"})
-					continue
-				}
-				r.forgetUnwanted(d.ID, apps)
-				if o.Manual || o.Force {
-					r.Store.BumpRunSeq(d.ID) // so the app installs without waiting for the TV to be idle
-				}
-				conns = append(conns, c)
+			if !r.Store.HasAgent(d.ID) {
+				// nothing connects to a TV any more: the TV runs the TV Patcher app, which pulls its apps from here
+				out = append(out, Result{Device: d.Name, Message: d.Name + ": install TV Patcher on it to get these apps (open /d on this server in the TV's web browser, then open the app). Nothing is installed on a TV that has not got the app."})
 				continue
 			}
-			// Plan from what is on record. Connect now only for a manual run, a forced one, a TV
-			// not yet seen for VerifyEvery (or never); otherwise only when an install needs it.
-			if o.Manual || o.Force || r.verifyDue(info, known) || r.ADB.LivePort(ctx, d.Host, r.Cfg.TVFixedADBPort) > 0 { // a held connection costs the TV nothing
-				r.step([]*conn{&c}, "Connecting")
-				if err := r.ensureConn(ctx, &c); err != nil {
-					out = append(out, r.unreachable(d, err))
-					continue
-				}
+			info, _ := r.Store.DeviceInfo(d.ID)
+			c := conn{dev: d, abis: info.ABIs, sdk: info.SDK, agent: true, apps: apps}
+			if len(c.abis) == 0 {
+				out = append(out, Result{Device: d.Name, Message: d.Name + ": its app has not told the server which CPU it has yet; open TV Patcher on the TV and press Check now"})
+				continue
 			}
-			c.apps = apps
+			r.forgetUnwanted(d.ID, apps)
+			if o.Manual || o.Force {
+				r.Store.BumpRunSeq(d.ID) // so the app installs without waiting for the TV to be idle
+			}
 			conns = append(conns, c)
 		}
 	}
@@ -728,141 +477,10 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 		out = append(out, r.app(ctx, o, ld, k.pkg, byApp[k])...)
 		finished(k)
 	}
-	r.finishFixedPort(ctx, conns) // last: it restarts adbd, which drops the connection
-	for i := range conns {
-		out = append(out, conns[i].extra...)
-	}
 	if len(out) == 0 {
 		out = append(out, Result{OK: true, Message: "nothing to do: no device has any apps selected"})
 	}
 	return out
-}
-
-// connectRound is one pass of the connect sequence: find the port, then read the TV's CPU over it.
-func (r *Runner) connectRound(ctx context.Context, d store.Device) (conn, error) {
-	fixed := r.Cfg.TVFixedADBPort
-	// A connection the adb server already holds is used as it is: reconnecting would only make the
-	// TV show another notice, and the fallbacks below are for when it has dropped. The encrypted
-	// wireless port is preferred; the fixed one is dialled last, after mDNS and the port scan.
-	port := r.ADB.LivePort(ctx, d.Host, fixed)
-	if port > 0 && port == fixed {
-		if up := r.leaveFixedPort(ctx, d.ID, d.Host, d.Name); up > 0 {
-			port = up
-		}
-	}
-	if port == 0 {
-		var known []int
-		if p := r.Store.Port(d.ID); p > 0 && p != fixed {
-			known = append(known, p)
-		}
-		var err error
-		if port, err = r.ADB.ConnectWithFallback(ctx, d.Host, fixed, known...); err != nil {
-			return conn{}, err
-		}
-	}
-	// A remembered port that has gone is kept on failure: one dropped Wi-Fi packet must not erase
-	// the right answer. A connect that works saves the port it really reached, so a moved port is
-	// still replaced.
-	if port != fixed { // the fixed port is always there; what is remembered is the one that has to be found
-		_ = r.Store.SetPort(d.ID, port)
-	}
-	serial := fmt.Sprintf("%s:%d", d.Host, port)
-	abis, err := r.ADB.ABIs(ctx, serial)
-	if err != nil {
-		return conn{}, err
-	}
-	sdk, _ := r.ADB.SDK(ctx, serial)
-	_ = r.Store.SetDeviceInfo(d.ID, store.DeviceInfo{ABIs: abis, SDK: sdk, SeenAt: r.Now().Format(time.RFC3339)})
-	return conn{dev: d, serial: serial, abis: abis, sdk: sdk}, nil
-}
-
-// roundTimeout bounds one connect round, so a wedged adb cannot hold a run for good.
-const roundTimeout = 90 * time.Second
-
-// connect goes through the whole connect sequence from the start, up to ConnectAttempts times,
-// before it gives up: a TV on Wi-Fi often misses the first packets or answers mDNS late, and it
-// is not worth a message to say so. The adb server is restarted before the last round.
-func (r *Runner) connect(ctx context.Context, d store.Device) (conn, error) {
-	return r.connectTries(ctx, d, max(1, r.Cfg.ConnectAttempts))
-}
-
-func (r *Runner) connectTries(ctx context.Context, d store.Device, attempts int) (conn, error) {
-	var lastErr error
-	notPaired := 0
-	wait := r.Cfg.ConnectRetryWait
-	for round := 1; round <= attempts; round++ {
-		if round > 1 {
-			r.stepFor(d.ID, fmt.Sprintf("Connecting (try %d of %d)", round, attempts))
-			if round == attempts {
-				r.resetAdbServer(ctx, d)
-			}
-		}
-		rctx, cancel := context.WithTimeout(ctx, roundTimeout)
-		c, err := r.connectRound(rctx, d)
-		cancel()
-		if err == nil {
-			return c, nil
-		}
-		lastErr = err
-		if errors.Is(err, adb.ErrNotPaired) {
-			notPaired++
-		} else {
-			notPaired = 0
-		}
-		// Losing the pairing is only believed when it is said twice in a row
-		if notPaired >= 2 || ctx.Err() != nil || round == attempts {
-			break
-		}
-		slog.Warn("connecting to the TV failed, trying again from the start", "device", d.Name, "try", round, "of", attempts, "err", err)
-		if !r.Sleep(ctx, wait) {
-			break
-		}
-		wait *= 2
-	}
-	return conn{}, lastErr
-}
-
-// leaveFixedPort is for a TV whose held connection is the plain fixed port: it asks the LAN whether
-// the encrypted wireless-debugging port is advertised and, if so, connects to it, remembers it and
-// returns it. Otherwise (not advertised, would not connect) it returns 0 and the fixed connection
-// stays in use. mDNS opens no session, so the TV only shows a notice for the one real switch.
-func (r *Runner) leaveFixedPort(ctx context.Context, id, host, name string) int {
-	fixed := r.Cfg.TVFixedADBPort
-	var known []int
-	if p := r.Store.Port(id); p > 0 && p != fixed {
-		known = append(known, p)
-	}
-	p, ok := r.ADB.Probe(ctx, host, known...)
-	if !ok || p == fixed {
-		return 0
-	}
-	if err := r.ADB.ConnectPort(ctx, host, p); err != nil {
-		slog.Info("the encrypted port is advertised but did not connect, staying on the fixed port", "device", name, "port", p, "err", err)
-		return 0
-	}
-	_ = r.Store.SetPort(id, p)
-	slog.Info("moved from the fixed port to the encrypted wireless-debugging port", "device", name, "port", p)
-	return p
-}
-
-// resetAdbServer restarts the adb server in case it is wedged, unless another TV holds a working
-// connection through it: killing the server drops every session, and each reconnect makes that
-// TV show a notice, for a problem that is not its own.
-func (r *Runner) resetAdbServer(ctx context.Context, d store.Device) {
-	for _, o := range r.Store.Settings().Devices {
-		if o.ID != d.ID && r.ADB.LivePort(ctx, o.Host, r.Cfg.TVFixedADBPort) > 0 {
-			slog.Info("not restarting the adb server: another TV is connected through it", "device", o.Name)
-			return
-		}
-	}
-	if err := r.ADB.ResetServer(ctx); err != nil {
-		slog.Warn("could not restart the adb server", "err", err)
-	}
-}
-
-// stepFor is step for one device id.
-func (r *Runner) stepFor(id, text string) {
-	r.step([]*conn{{dev: store.Device{ID: id}}}, text)
 }
 
 type patched struct {
@@ -905,21 +523,6 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 			}
 			need = append(need, c)
 			continue
-		}
-		if !o.Force && has && in.APKVersion == newest && in.PatchesVersion == rel.Tag && !o.NoDevice &&
-			in.PatchSource == src.ID {
-			ip := in.InstalledPackage
-			if ip == "" {
-				ip = pkg
-			}
-			if !c.connected { // not connected this run: the record is what we go by
-				out = append(out, res(c, true, fmt.Sprintf("%s on %s: up to date (%s, patches %s)", name, c.dev.Name, newest, rel.Tag)))
-				continue
-			}
-			if v, _ := r.ADB.InstalledVersion(ctx, c.serial, ip); v != "" {
-				out = append(out, res(c, true, fmt.Sprintf("%s on %s: up to date (%s, patches %s)", name, c.dev.Name, newest, rel.Tag)))
-				continue
-			}
 		}
 		need = append(need, c)
 	}
@@ -1037,7 +640,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 	p := &patched{path: out2, err: patchErr, installedPkg: pkg}
 	if patchErr == nil {
 		// A clone patch legitimately renames the package, but the name comes from the patched
-		// APK's own manifest and ends up in adb command lines and file paths, so take it only
+		// APK's own manifest and ends up in file paths, so take it only
 		// when it really looks like a package name.
 		if ip, err := r.Deps.PackageOf(out2); err == nil && ip != "" {
 			if store.ValidPackage(ip) {
@@ -1064,94 +667,21 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			out = append(out, x)
 			continue
 		}
-		prev, cur := "", store.Install{}
+		cur := store.Install{}
 		if in, ok := r.Store.Install(c.dev.ID, pkg); ok {
-			prev, cur = in.APKVersion, in
+			cur = in
 		}
 		if c.agent {
-			out = append(out, r.deliver(c, o, pkg, name, newest, rel.Tag, src.ID, fetched.Detail, id, ov, p, cur))
-			continue
-		}
-		// This release changes nothing for this app: the rebuild is the very APK the device
-		// already has. Record the new release and leave the TV alone, so no connection is made,
-		// nothing shows on the screen and the app is not restarted. A run that is connected to the
-		// TV anyway asks it first, the way the up-to-date check does, so Run now still notices an
-		// app that was removed by hand.
-		if !o.Force && id != "" && cur.ContentID == id && cur.APKVersion == newest && r.stillThere(ctx, c, cur, pkg) {
-			cur.PatchesVersion, cur.PatchSource = rel.Tag, src.ID
-			_ = r.Store.SetInstall(c.dev.ID, pkg, cur)
-			msg := fmt.Sprintf("%s on %s: patches %s change nothing for it, keeping the installed %s",
-				name, c.dev.Name, rel.Tag, newest)
-			x := res(c, true, msg)
-			if *recovered { // or the news that the download problem is over never goes out
-				x.Message, x.Alert, *recovered = "recovered, "+msg, true, false
+			x := r.deliver(c, o, pkg, name, newest, rel.Tag, src.ID, fetched.Detail, id, ov, p, cur)
+			if *recovered && x.OK { // or the news that the download problem is over never goes out
+				x.Message, x.Alert, *recovered = "recovered, "+x.Message, true, false
 			}
 			out = append(out, x)
 			continue
 		}
-		// Nothing playing on the TV may be interrupted by an install; the next scheduled run tries
-		// again. Run now, Force and dry runs go ahead regardless. This is asked only once it is
-		// clear the device really needs the new build, so a release that changes nothing for an app
-		// never reaches the TV at all.
-		if !o.Manual && !o.Force && r.playing(ctx, c) {
-			r.step([]*conn{c}, "Waiting: something is playing")
-			out = append(out, res(c, true, fmt.Sprintf("%s on %s: update to %s is waiting, something is playing; the next scheduled run will try again", name, c.dev.Name, newest)))
-			continue
-		}
-		r.step([]*conn{c}, "Installing "+name)
-		if err := r.ensureConn(ctx, c); err != nil {
-			x := Result{Device: c.dev.Name, Message: fmt.Sprintf("%s on %s: not installed, the TV is not reachable", name, c.dev.Name)}
-			if !c.reported { // the explanation and the alert once per TV, not once per app
-				x, c.reported = r.unreachable(c.dev, err), true
-			}
-			x.Package, x.Name = pkg, name
-			out = append(out, x)
-			continue
-		}
-		if err := r.install(ctx, c, pkg, p, ov); err != nil {
-			x := res(c, false, fmt.Sprintf("%s on %s: %v", name, c.dev.Name, err))
-			x.Short = fmt.Sprintf("%s on %s: %s", name, c.dev.Name, brief(err.Error()))
-			x.Alert = true
-			out = append(out, x)
-			continue
-		}
-		_ = r.Store.SetInstall(c.dev.ID, pkg, store.Install{APKVersion: newest, PatchesVersion: rel.Tag, PatchSource: src.ID,
-			InstalledPackage: p.installedPkg, Source: fetched.Detail, InstalledAt: r.Now().Format(time.RFC3339),
-			ContentID: id})
-		r.dropOld(pkg, newest)
-		if prev == "" {
-			prev = "none"
-		}
-		msg := fmt.Sprintf("%s on %s: %s -> %s (patches %s) %s", name, c.dev.Name, prev, newest, rel.Tag, via)
-		if prev == newest {
-			msg = fmt.Sprintf("%s on %s: reinstalled %s: same app version, but patches %s changed the patched app (code the patches share between apps counts) %s",
-				name, c.dev.Name, newest, rel.Tag, via)
-		}
-		if *recovered {
-			msg = "recovered, " + msg
-			*recovered = false
-		}
-		x := res(c, true, msg)
-		x.Changed, x.Alert = true, true
-		x.From, x.To, x.Patches = prev, newest, rel.Tag
-		out = append(out, x)
+		out = append(out, res(c, false, name+" on "+c.dev.Name+": no TV app on this device"))
 	}
 	return out
-}
-
-// playing connects to the TV and says whether something is playing on it. A TV that cannot be
-// reached, or a check that fails, counts as idle so the normal flow reports the problem and an
-// unreliable check can never hold updates back for good.
-func (r *Runner) playing(ctx context.Context, c *conn) bool {
-	if err := r.ensureConn(ctx, c); err != nil {
-		return false
-	}
-	busy, err := r.ADB.Playing(ctx, c.serial)
-	if err != nil {
-		slog.Warn("could not tell whether the TV is playing", "device", c.dev.Name, "err", err)
-		return false
-	}
-	return busy
 }
 
 // noteNoBuild records that a version has no build for a CPU list and reports whether this is
@@ -1164,38 +694,6 @@ func (r *Runner) noteNoBuild(pkg, version, key string) bool {
 		_ = r.Store.UpdateApp(k, func(a *store.AppState) { a.LastFetchAlert = now })
 	}
 	return first
-}
-
-func (r *Runner) install(ctx context.Context, c *conn, pkg string, p *patched, ov store.Override) error {
-	ok, msg := r.ADB.Install(ctx, c.serial, p.path)
-	if ok {
-		return nil
-	}
-	why := ""
-	switch {
-	case strings.Contains(msg, "UPDATE_INCOMPATIBLE"):
-		// signed with a different key than the installed copy (e.g. installed by Morphe Manager)
-		why = "signature differs from the installed app"
-	case strings.Contains(msg, "VERSION_DOWNGRADE"):
-		// Android only goes back to an older version of a non-debuggable app by uninstalling first
-		why = "the installed app is newer than this build, and Android can only go back by uninstalling it"
-	}
-	if why != "" {
-		if CanRollback(p.installedPkg, ov) {
-			if err := r.ADB.Uninstall(ctx, c.serial, p.installedPkg); err != nil {
-				return err
-			}
-			if ok, msg = r.ADB.Install(ctx, c.serial, p.path); ok {
-				return nil
-			}
-		} else {
-			return fmt.Errorf("%s. Uninstall %s on the TV (you will have to log in again) or remove allow_uninstall=false for %s in settings.json", why, p.installedPkg, pkg)
-		}
-	}
-	if len(msg) > 300 {
-		msg = msg[len(msg)-300:]
-	}
-	return fmt.Errorf("install failed: %s", strings.TrimSpace(msg))
 }
 
 // noteFailure counts a failed cycle for key and reports whether to alert: only after
@@ -1218,32 +716,6 @@ func (r *Runner) noteFailureAfter(key string, err error, fatal bool, after int) 
 		a.LastFetchError = msg
 		first := a.LastFetchAlert == 0 // nothing was said about this since it last worked
 		if first && (fatal || a.FetchFailures >= after) {
-			alert = true
-			a.LastFetchAlert = now.Unix()
-		}
-	})
-	return alert
-}
-
-// noteDownFor counts a failed cycle for key and reports whether to alert: only once the failures
-// have gone on, without a single success between them, for the whole of d. A TV that is off for the
-// evening or drops off Wi-Fi for a while is not worth a message; one that stays gone for a day is.
-func (r *Runner) noteDownFor(key string, err error, d time.Duration) bool {
-	now := r.Now()
-	alert := false
-	_ = r.Store.UpdateApp(key, func(a *store.AppState) {
-		a.FetchFailures++
-		if a.FirstFailure == 0 {
-			a.FirstFailure = now.Unix()
-		}
-		msg := err.Error()
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
-		a.LastFetchError = msg
-		down := now.Unix()-a.FirstFailure >= int64(d/time.Second)
-		first := a.LastFetchAlert == 0
-		if down && first {
 			alert = true
 			a.LastFetchAlert = now.Unix()
 		}

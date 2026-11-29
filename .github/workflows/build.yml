@@ -59,63 +59,6 @@ jobs:
           echo "morphe_sha256=$(gh api repos/MorpheApp/morphe-cli/releases/latest --jq '.assets[] | select(.name | test("desktop-.*-all[.]jar$")) | .digest')" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
-  # The boot helper: a tiny Android app that switches Wireless debugging back on after a TV
-  # restart. Built with the SDK tools on the runner, then baked into the image.
-  bootadb:
-    name: Build boot helper
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 2 # enough to see what the last commit changed
-
-      # bootadb/version is what lets Android update the helper over the top instead of the app
-      # having to be uninstalled, so it has to go up whenever the app changes.
-      - name: The helper's version must be bumped when the helper changes
-        run: |
-          git rev-parse HEAD~1 >/dev/null 2>&1 || exit 0
-          app=$(git diff --name-only HEAD~1 HEAD -- bootadb/AndroidManifest.xml bootadb/src)
-          ver=$(git diff --name-only HEAD~1 HEAD -- bootadb/version)
-          if [ -n "$app" ] && [ -z "$ver" ]; then
-            echo "::error::$app changed but bootadb/version did not. Bump it, or every TV has to uninstall the helper to take the update."
-            exit 1
-          fi
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: "go.mod"
-          cache: true
-
-      # Signing every build with the same certificate is what lets a TV take the helper as an
-      # update instead of having to remove it first. Without the secret the build still works and
-      # falls back to a throw-away key, so a fork or a missing secret is not a failure.
-      - name: Build and sign the APK
-        env:
-          BOOTADB_KEYSTORE_B64: ${{ secrets.BOOTADB_KEYSTORE_B64 }}
-          BOOTADB_KEYSTORE_PASS: ${{ secrets.BOOTADB_KEYSTORE_PASS }}
-        run: |
-          if [ -n "${BOOTADB_KEYSTORE_B64:-}" ]; then
-            ks=$(mktemp)
-            printf %s "$BOOTADB_KEYSTORE_B64" | base64 -d > "$ks"
-            export BOOTADB_KEYSTORE="$ks"
-          fi
-          bootadb/build.sh
-
-      - name: Check the APK is the helper (package, permissions, receiver, version)
-        run: BOOTADB_APK="$PWD/bootadb/out/bootadb.apk" go test -count=1 -run TestTheBuiltAPKIsTheHelper -v ./internal/helper
-
-      - name: Keep the APK for the image build
-        uses: actions/upload-artifact@v7
-        with:
-          name: bootadb-apk
-          path: bootadb/out/bootadb.apk
-          if-no-files-found: error
-          retention-days: 3
-
   # TV Patcher, the app on each TV: it pulls updates from this server and installs them. Built with
   # the SDK tools on the runner, then baked into the image.
   tvagent:
@@ -176,7 +119,7 @@ jobs:
   # On PRs: compile check only. On pushes: build natively per architecture, push by digest.
   build:
     name: Build ${{ matrix.arch }}
-    needs: [lint, tools, bootadb, tvagent]
+    needs: [lint, tools, tvagent]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -203,13 +146,6 @@ jobs:
       - name: Compile check
         if: github.event_name == 'pull_request'
         run: go build ./...
-
-      - name: Get the boot helper APK
-        if: github.event_name != 'pull_request'
-        uses: actions/download-artifact@v8
-        with:
-          name: bootadb-apk
-          path: bootadb/out
 
       - name: Get the TV app APK
         if: github.event_name != 'pull_request'
@@ -335,8 +271,8 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< '${{ steps.meta.outputs.json }}') \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
-  # Starts the published image and exercises the tools it shells out to, so a broken Morphe,
-  # adb release is caught here and not on your TV.
+  # Starts the published image and exercises the tools it shells out to, so a broken Morphe
+  # or apksigner release is caught here and not on your TV.
   smoke:
     name: Smoke test image
     needs: publish
@@ -358,8 +294,7 @@ jobs:
           docker run --rm "$IMG" version
           docker run --rm --entrypoint java "$IMG" -jar /opt/morphe/morphe.jar --version
           docker run --rm --entrypoint apksigner "$IMG" --version
-          docker run --rm --entrypoint ls "$IMG" -l /opt/bootadb/bootadb.apk /opt/tvagent/tvagent.apk
-          docker run --rm --entrypoint adb "$IMG" version
+          docker run --rm --entrypoint ls "$IMG" -l /opt/tvagent/tvagent.apk
           # the real Morphe call the patcher makes, against the official patches (no single maintainer to rely on)
           docker run --rm --entrypoint java "$IMG" -jar /opt/morphe/morphe.jar \
             list-versions --patches https://github.com/MorpheApp/morphe-patches -f com.google.android.youtube

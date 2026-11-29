@@ -6,8 +6,7 @@
 *.keystore
 .env
 .DS_Store
-bootadb/out/
 tvagent/out/
 
-# The boot helper signing key is a repository secret, never committed (see bootadb/build.sh)
+# Signing keys are repository secrets, never committed
 *.p12

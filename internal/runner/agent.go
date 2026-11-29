@@ -14,7 +14,7 @@ import (
 )
 
 // A TV that runs the TV Patcher app is never connected to. The run builds the app as it always did,
-// and then, instead of pushing it over ADB, records which build the TV should have. The app asks
+// and then records which build the TV should have. The app asks
 // for that list, downloads what differs from what it has, installs it itself and reports back; the
 // install record is written from that report (see agentapi), not from here.
 

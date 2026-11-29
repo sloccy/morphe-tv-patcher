@@ -2,7 +2,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,44 +16,16 @@ type Config struct {
 	MorpheJar string
 	// PatchesRepos seeds the patch sources on the very first run only; after that the list lives in
 	// settings.json (edited from the page) and every source can be removed.
-	PatchesRepos []string
-	Prerelease   bool
-	BytecodeMode string
-	Interval     time.Duration
-	// WatchEvery is how often the TVs are looked at between runs (plain TCP, no ADB session, so
-	// no notice on the TV), to put the fixed ADB port back after a restart and to keep the page's
-	// reachability line current. 0 turns it off.
-	WatchEvery time.Duration
-	// WatchAlertAfter is how long a TV may stay silent before the watch sends its own Telegram
-	// message saying what to do (0 = never; the run's own alert after two failed runs remains).
-	// A TV switched off looks the same as one with Wireless debugging off, so this is long.
-	WatchAlertAfter time.Duration
-
+	PatchesRepos        []string
+	Prerelease          bool
+	BytecodeMode        string
+	Interval            time.Duration
 	FlareSolverrURL     string
 	DirectOK            bool // false with APKMIRROR_DIRECT_DISABLED=true (tests the other routes)
 	FailuresBeforeAlert int
 	// AllowUnverifiedSignature accepts app files when apksigner is not installed, so no signature
 	// can be checked. The image always has apksigner; this is for runs without the Android SDK.
 	AllowUnverifiedSignature bool
-	// BootHelperAPK is the tiny app that switches Wireless debugging back on after a TV reboot;
-	// the image carries it. Empty or missing means the step is skipped.
-	BootHelperAPK string
-	// VerifyEvery is how often a scheduled run connects to a TV only to check what is really
-	// installed; in between it plans from its own records and connects when something needs
-	// installing. Run now and Force always connect.
-	VerifyEvery time.Duration
-	// TVFixedADBPort pins ADB on the TV to a port that never changes (0 = leave it alone, which
-	// means the random wireless-debugging port is found each time). Legacy ADB over TCP is not
-	// encrypted and leaves a well-known port listening on the LAN, so this is opt-in.
-	TVFixedADBPort int
-	// ConnectAttempts is how many times a run goes through the whole connect sequence (known port,
-	// mDNS, port scan) before it calls a TV unreachable; ConnectRetryWait is the pause after the
-	// first failed round, doubling after each further one.
-	ConnectAttempts  int
-	ConnectRetryWait time.Duration
-	// ScanLo, ScanHi bound the port scan that looks for the wireless-debugging port when neither
-	// the remembered port nor mDNS found it. adbd picks it from the kernel's ephemeral range.
-	ScanLo, ScanHi int
 	// MirrorGap is the minimum time between APKMirror requests; MirrorCooldown is the first pause
 	// after it pushes back (doubling while it keeps doing so).
 	MirrorGap      time.Duration
@@ -124,7 +95,6 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		FlareSolverrURL:           strings.TrimRight(def("FLARESOLVERR_URL", ""), "/"),
 		DirectOK:                  !flag("APKMIRROR_DIRECT_DISABLED"),
 		AllowUnverifiedSignature:  flag("ALLOW_UNVERIFIED_SIGNATURES"),
-		BootHelperAPK:             def("BOOT_HELPER_APK", "/opt/bootadb/bootadb.apk"),
 		WebBind:                   def("WEB_BIND", "0.0.0.0"),
 		AllowedHostSuffixes:       splitList(def("ALLOWED_HOST_SUFFIXES", "")),
 		PatchSourcesAllowedOwners: splitList(def("PATCH_SOURCES_ALLOWED_OWNERS", "")),
@@ -143,32 +113,11 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if c.Interval, err = time.ParseDuration(def("INTERVAL", "6h")); err != nil || c.Interval < time.Minute {
 		return c, fmt.Errorf("INTERVAL must be a duration of at least 1m (e.g. 6h): %q", getenv("INTERVAL"))
 	}
-	if c.WatchEvery, err = time.ParseDuration(def("WATCH_EVERY", "5m")); err != nil || (c.WatchEvery != 0 && c.WatchEvery < time.Minute) {
-		return c, fmt.Errorf("WATCH_EVERY must be 0 (off) or a duration of at least 1m (e.g. 5m): %q", getenv("WATCH_EVERY"))
-	}
-	if c.WatchAlertAfter, err = time.ParseDuration(def("WATCH_ALERT_AFTER", "3h")); err != nil || c.WatchAlertAfter < 0 {
-		return c, fmt.Errorf("WATCH_ALERT_AFTER must be 0 (never) or a duration (e.g. 3h): %q", getenv("WATCH_ALERT_AFTER"))
-	}
 	if c.MirrorGap, err = time.ParseDuration(def("APKMIRROR_MIN_INTERVAL", "4s")); err != nil || c.MirrorGap < 0 {
 		return c, fmt.Errorf("APKMIRROR_MIN_INTERVAL must be a duration (e.g. 4s): %q", getenv("APKMIRROR_MIN_INTERVAL"))
 	}
 	if c.MirrorCooldown, err = time.ParseDuration(def("APKMIRROR_COOLDOWN", "5m")); err != nil || c.MirrorCooldown < time.Second {
 		return c, fmt.Errorf("APKMIRROR_COOLDOWN must be a duration of at least 1s (e.g. 5m): %q", getenv("APKMIRROR_COOLDOWN"))
-	}
-	if c.VerifyEvery, err = time.ParseDuration(def("VERIFY_EVERY", "168h")); err != nil || c.VerifyEvery < time.Hour {
-		return c, fmt.Errorf("VERIFY_EVERY must be a duration of at least 1h (e.g. 168h): %q", getenv("VERIFY_EVERY"))
-	}
-	if c.TVFixedADBPort, err = strconv.Atoi(def("TV_FIXED_ADB_PORT", "0")); err != nil || c.TVFixedADBPort < 0 || c.TVFixedADBPort > 65535 || (c.TVFixedADBPort > 0 && c.TVFixedADBPort < 1024) {
-		return c, fmt.Errorf("TV_FIXED_ADB_PORT must be 0 (off) or a port from 1024 to 65535: %q", getenv("TV_FIXED_ADB_PORT"))
-	}
-	if c.ConnectAttempts, err = strconv.Atoi(def("CONNECT_ATTEMPTS", "3")); err != nil || c.ConnectAttempts < 1 || c.ConnectAttempts > 10 {
-		return c, fmt.Errorf("CONNECT_ATTEMPTS must be from 1 to 10: %q", getenv("CONNECT_ATTEMPTS"))
-	}
-	if c.ConnectRetryWait, err = time.ParseDuration(def("CONNECT_RETRY_WAIT", "30s")); err != nil || c.ConnectRetryWait < 0 {
-		return c, fmt.Errorf("CONNECT_RETRY_WAIT must be a duration (e.g. 30s): %q", getenv("CONNECT_RETRY_WAIT"))
-	}
-	if c.ScanLo, c.ScanHi, err = ports(def("ADB_SCAN_RANGE", "30000-61000")); err != nil {
-		return c, fmt.Errorf("ADB_SCAN_RANGE must be two port numbers low-high (e.g. 30000-61000): %q", getenv("ADB_SCAN_RANGE"))
 	}
 	if c.WebPort, err = strconv.Atoi(def("WEB_PORT", "8093")); err != nil || c.WebPort < 1 || c.WebPort > 65535 {
 		return c, fmt.Errorf("WEB_PORT must be a port number: %q", getenv("WEB_PORT"))
@@ -198,22 +147,4 @@ func splitRepos(s string) []string {
 		}
 	}
 	return out
-}
-
-// ports reads a "low-high" port range.
-func ports(s string) (lo, hi int, err error) {
-	loStr, hiStr, ok := strings.Cut(s, "-")
-	if !ok {
-		return 0, 0, errors.New("not a range")
-	}
-	if lo, err = strconv.Atoi(strings.TrimSpace(loStr)); err != nil {
-		return 0, 0, err
-	}
-	if hi, err = strconv.Atoi(strings.TrimSpace(hiStr)); err != nil {
-		return 0, 0, err
-	}
-	if lo < 1 || hi > 65535 || lo > hi {
-		return 0, 0, errors.New("out of order or out of range")
-	}
-	return lo, hi, nil
 }

@@ -28,12 +28,8 @@ func TestAnAgentTVIsNeverConnectedToAndGetsAWantedBuild(t *testing.T) {
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime)
-	rg.pairAgent(t, d, "armeabi-v7a", "armeabi")
 
 	res := rg.r.Run(context.Background(), Options{})
-	if rg.adb.connects != 0 || len(rg.adb.installs) != 0 {
-		t.Fatalf("an agent TV was connected to (%d) or installed over ADB %v", rg.adb.connects, rg.adb.installs)
-	}
 	w, ok := rg.st.DesiredFor(d.ID, prime)
 	if !ok || w.ContentID == "" || w.SHA256 == "" || w.Size == 0 || w.PatchesVersion != tag {
 		t.Fatalf("wanted = %+v %v", w, ok)
@@ -65,7 +61,6 @@ func TestANewReleaseThatChangesNothingKeepsTheTVsApp(t *testing.T) {
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime)
-	rg.pairAgent(t, d, "armeabi-v7a")
 	rg.r.Run(context.Background(), Options{})
 	w, _ := rg.st.DesiredFor(d.ID, prime)
 	_ = rg.st.SetInstall(d.ID, prime, store.Install{APKVersion: w.APKVersion, PatchesVersion: w.PatchesVersion,
@@ -95,7 +90,6 @@ func TestRunNowAndForceTellTheAgent(t *testing.T) {
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime)
-	rg.pairAgent(t, d, "armeabi-v7a")
 	rg.r.Run(context.Background(), Options{})
 	if a, _ := rg.st.Agent(d.ID); a.RunSeq != 0 {
 		t.Fatalf("a scheduled run must not ask the TV to skip its idle check: %+v", a)
@@ -115,7 +109,6 @@ func TestDroppingAnAppForgetsItsWantedBuildButTheFileSurvivesUntilTaken(t *testi
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime)
-	rg.pairAgent(t, d, "armeabi-v7a")
 	rg.r.Run(context.Background(), Options{})
 	w, _ := rg.st.DesiredFor(d.ID, prime)
 	if !rg.st.DesiredFiles()[w.File] {
@@ -141,7 +134,6 @@ func TestATVIsHandedItsWholeSetAtOnceNotOneAppAtATime(t *testing.T) {
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
-	rg.pairAgent(t, d, "armeabi-v7a")
 
 	var seen []int
 	var prep []store.Prep
@@ -178,7 +170,6 @@ func TestAFailedAppDoesNotHoldBackTheOthersAndKeepsItsPreviousBuild(t *testing.T
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
-	rg.pairAgent(t, d, "armeabi-v7a")
 	_ = rg.st.SetDesired(d.ID, netflix, store.Desired{APKVersion: "old-version", ContentID: "1:old", File: "/old.apk", SHA256: "aa"})
 	rg.fetchErrFor = map[string]error{netflix: &sources.FetchError{Attempts: []string{"apkmirror: blocked"}}}
 
@@ -203,8 +194,6 @@ func TestEachTVIsPublishedWhenItsOwnLastAppIsDone(t *testing.T) {
 	rg.realAPKs()
 	a := rg.device(t, "A", "10.0.0.8", prime)          // one app
 	b := rg.device(t, "B", "10.0.0.9", prime, netflix) // two
-	rg.pairAgent(t, a, "armeabi-v7a")
-	rg.pairAgent(t, b, "armeabi-v7a")
 
 	var aWhenNetflixBuilds, bWhenNetflixBuilds int
 	rg.atPatch(func(pkg string) {
@@ -229,7 +218,6 @@ func TestNoTVIsLeftWaitingWhenEveryPatchSourceFails(t *testing.T) {
 	rg := newRig(t)
 	rg.realAPKs()
 	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
-	rg.pairAgent(t, d, "armeabi-v7a")
 	rg.sourceErr[defSrc] = errors.New("github is down")
 	rg.r.Run(context.Background(), Options{})
 	if _, ok := rg.st.Preparing(d.ID); ok {

@@ -508,7 +508,7 @@ func (s *Store) Enrollments(now time.Time) []Enrollment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireEnrollmentsLocked(now)
-	var out []Enrollment
+	out := []Enrollment{} // never nil: the page reads it as a list
 	for _, e := range s.enrollments {
 		if e.token == "" {
 			out = append(out, *e)

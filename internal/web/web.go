@@ -1,4 +1,4 @@
-// Package web is the small control page: pick devices and apps, pair, run now.
+// Package web is the small control page: approve TVs, pick their apps, run now.
 // It has no login (LAN/Tailscale only, like the other homelab tools), so every
 // state-changing request is checked against requests coming from other web pages.
 package web
@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -37,15 +36,11 @@ type Backend interface {
 	Status() runner.Status
 	Trigger(runner.Options) bool
 	Lists() map[string]*patches.List // patch source id -> the apps its latest bundle supports
-	PairDevice(ctx context.Context, d store.Device, pairPort int, code string) (cpuKnown bool, err error)
 	Compat(ctx context.Context, st store.Settings, deviceIDs []string) ([]runner.Problem, []string)
 	CheckRepo(ctx context.Context, repo string, prerelease bool) error
 	RefreshLists(ctx context.Context)
-	TestDevice(ctx context.Context, d store.Device) (runner.DeviceCheck, error) // connects (full test)
-	CheckDevice(ctx context.Context, d store.Device) runner.QuietCheck          // no ADB session
-	PairingPort(ctx context.Context, d store.Device) int                        // from the TV's own mDNS advertisement
-	Warnings() []runner.Problem                                                 // apps saved devices are known not to be able to run (no network)
-	Learning() runner.Learning                                                  // CPU checks still running in the background
+	Warnings() []runner.Problem // apps saved devices are known not to be able to run (no network)
+	Learning() runner.Learning  // CPU checks still running in the background
 }
 
 // Notifier is the message channel the page can test.
@@ -83,7 +78,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("GET /api/log", s.log)
-	mux.HandleFunc("POST /api/devices", s.addDevice)
 	mux.HandleFunc("DELETE /api/devices/{id}", s.removeDevice)
 	mux.HandleFunc("PUT /api/devices/{id}/apps", s.exclusive(s.setApps))
 	mux.HandleFunc("PUT /api/devices/{id}/sets", s.exclusive(s.setDeviceSets))
@@ -93,9 +87,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/apps/{pkg}/patches", s.exclusive(s.setPatches))
 	mux.HandleFunc("POST /api/sources", s.addSource)
 	mux.HandleFunc("DELETE /api/sources/{id}", s.removeSource)
-	mux.HandleFunc("POST /api/devices/{id}/pair", s.pair)
-	mux.HandleFunc("GET /api/devices/{id}/pairport", s.pairPort)
-	mux.HandleFunc("POST /api/devices/{id}/test", s.testDevice)
 	mux.HandleFunc("POST /api/run", s.run)
 	mux.HandleFunc("POST /api/notify/test", s.notifyTest)
 	mux.HandleFunc("POST /api/enrollments/{id}/approve", s.approveEnrollment)
@@ -465,20 +456,6 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
 }
 
-func (s *Server) addDevice(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Name, Host string }
-	if !decode(w, r, &in) {
-		return
-	}
-	d, err := s.Store.AddDevice(in.Name, strings.TrimSpace(in.Host))
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	slog.Info("device added", "id", d.ID, "host", d.Host)
-	writeJSON(w, http.StatusCreated, d)
-}
-
 func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.RemoveDevice(r.PathValue("id")); err != nil {
 		fail(w, http.StatusNotFound, err.Error())
@@ -766,140 +743,6 @@ func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Warn("patch source removed", "id", r.PathValue("id"), "apps_dropped", removed)
 	writeJSON(w, http.StatusOK, map[string]int{"apps_dropped": removed})
-}
-
-var codeRE = regexp.MustCompile(`^\d{6}$`)
-
-func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		PairPort int    `json:"pair_port"`
-		Code     string `json:"code"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	// Named separately: one message for both fields gave no way to tell that the port had never
-	// arrived at all, which is what a wiped form looks like from here.
-	if in.PairPort < 1024 || in.PairPort > 65535 {
-		fail(w, http.StatusBadRequest, fmt.Sprintf("the pairing port must be 1024-65535, not %d. It is the port on the TV's %q screen, which changes every time that screen is opened", in.PairPort, "Pair device with pairing code"))
-		return
-	}
-	if !codeRE.MatchString(in.Code) {
-		fail(w, http.StatusBadRequest, fmt.Sprintf("the pairing code must be the six digits shown on the TV, not %q", in.Code))
-		return
-	}
-	var dev store.Device
-	for _, d := range s.Store.Settings().Devices {
-		if d.ID == r.PathValue("id") {
-			dev = d
-		}
-	}
-	if dev.ID == "" {
-		fail(w, http.StatusNotFound, "no such device")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-	defer cancel()
-	cpu, err := s.Backend.PairDevice(ctx, dev, in.PairPort, in.Code)
-	if err != nil {
-		fail(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	msg := "paired with " + dev.Host
-	if cpu {
-		if info, ok := s.Store.DeviceInfo(dev.ID); ok {
-			msg += " (" + strings.Join(info.ABIs, ", ") + ")"
-		}
-	} else {
-		msg += ". Its CPU could not be read yet; that happens on the first run."
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"message": msg})
-}
-
-// pairPort finds the port the TV's open pairing dialog is on, so it does not have to be typed
-// from the screen. 0 means nothing is advertising it (the dialog is probably not open).
-func (s *Server) pairPort(w http.ResponseWriter, r *http.Request) {
-	var dev store.Device
-	for _, d := range s.Store.Settings().Devices {
-		if d.ID == r.PathValue("id") {
-			dev = d
-		}
-	}
-	if dev.ID == "" {
-		fail(w, http.StatusNotFound, "no such device")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	writeJSON(w, http.StatusOK, map[string]int{"port": s.Backend.PairingPort(ctx, dev)})
-}
-
-// testDevice answers the Test button. By default it only looks at the network, so the TV shows
-// no "debugging connected" notice; ?full=1 really connects (and installs the boot helper).
-func (s *Server) testDevice(w http.ResponseWriter, r *http.Request) {
-	var dev store.Device
-	for _, d := range s.Store.Settings().Devices {
-		if d.ID == r.PathValue("id") {
-			dev = d
-		}
-	}
-	if dev.ID == "" {
-		fail(w, http.StatusNotFound, "no such device")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	if r.URL.Query().Get("full") != "1" {
-		q := s.Backend.CheckDevice(ctx, dev)
-		if !q.Reachable {
-			fail(w, http.StatusBadGateway, fmt.Sprintf("No answer from %s at %s. The TV may be off or asleep, or Wireless debugging is switched off (a reboot does that): turn it on in Developer options. The pairing is kept.", dev.Name, dev.Host))
-			return
-		}
-		msg := fmt.Sprintf("%s answers on port %d, so Wireless debugging is on. Nothing connected, so the TV shows no notice", dev.Name, q.Port)
-		if q.Fixed {
-			msg = fmt.Sprintf("%s answers on the fixed ADB port %d, which survives Wi-Fi drops. Nothing connected, so the TV shows no notice", dev.Name, q.Port)
-		}
-		if q.Helper != "" {
-			msg += " · boot helper version " + q.Helper
-		}
-		if q.SeenAt != "" {
-			if t, err := time.Parse(time.RFC3339, q.SeenAt); err == nil {
-				msg += " · last full connection " + t.Local().Format("Jan 2 15:04")
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"message": msg + ". Full test also checks the pairing."})
-		return
-	}
-	c, err := s.Backend.TestDevice(ctx, dev)
-	if err != nil {
-		fail(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	msg := fmt.Sprintf("Connected to %s on port %d", dev.Name, c.Port)
-	if len(c.ABIs) > 0 {
-		msg += " · " + strings.Join(c.ABIs, ", ")
-	}
-	if c.SDK > 0 {
-		msg += fmt.Sprintf(" · Android API %d", c.SDK)
-	}
-	if c.Helper != "" {
-		msg += " · boot helper " + c.Helper
-	}
-	if c.HelperJobs > 0 || c.HelperLog != "" {
-		msg += fmt.Sprintf(" · helper jobs %d/2", c.HelperJobs)
-		if c.HelperLog != "" {
-			msg += ", last said: " + c.HelperLog
-		}
-	}
-	if c.KeyExpiry == "0" {
-		msg += " · the pairing never expires"
-	} else if c.KeyExpiry != "" {
-		msg += " · this TV still expires ADB keys (adb_allowed_connection_time " + c.KeyExpiry + "), so it is connected to at least every 5 days"
-	}
-	if c.Tweaks != "" {
-		msg += " · " + c.Tweaks
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"message": msg})
 }
 
 func (s *Server) run(w http.ResponseWriter, r *http.Request) {

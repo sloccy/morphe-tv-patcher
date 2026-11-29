@@ -21,44 +21,24 @@ import (
 const defSrc = "owner-default" // the repository seeded on the first run
 
 type fakeBackend struct {
-	lists       map[string]*patches.List
-	status      runner.Status
-	triggered   []runner.Options
-	queueFull   bool
-	pairErr     error
-	paired      []string
-	cpuKnown    bool
-	problems    []runner.Problem // what Compat reports as known mismatches
-	unchecked   []string
-	compatSaw   map[string][]string // device id -> the packages it would receive, per Compat call
-	checkErr    error
-	checked     []string
-	refreshed   atomic.Int32 // written by the background refresh, read by the test
-	warnings    []runner.Problem
-	pairingPort int
-	learning    runner.Learning
-	testErr     error
-	quiet       runner.QuietCheck // what the quiet check finds
-	quietN      atomic.Int32
-	fullN       atomic.Int32
-	hold        chan struct{} // when set, Compat blocks until it is closed
-	compatN     atomic.Int32
+	lists     map[string]*patches.List
+	status    runner.Status
+	triggered []runner.Options
+	queueFull bool
+	problems  []runner.Problem // what Compat reports as known mismatches
+	unchecked []string
+	compatSaw map[string][]string // device id -> the packages it would receive, per Compat call
+	checkErr  error
+	checked   []string
+	refreshed atomic.Int32 // written by the background refresh, read by the test
+	warnings  []runner.Problem
+	learning  runner.Learning
+	hold      chan struct{} // when set, Compat blocks until it is closed
+	compatN   atomic.Int32
 }
 
-func (f *fakeBackend) TestDevice(ctx context.Context, d store.Device) (runner.DeviceCheck, error) {
-	f.fullN.Add(1)
-	if f.testErr != nil {
-		return runner.DeviceCheck{}, f.testErr
-	}
-	return runner.DeviceCheck{Port: 41234, ABIs: []string{"arm64-v8a"}, SDK: 34}, nil
-}
-func (f *fakeBackend) CheckDevice(ctx context.Context, d store.Device) runner.QuietCheck {
-	f.quietN.Add(1)
-	return f.quiet
-}
-func (f *fakeBackend) PairingPort(ctx context.Context, d store.Device) int { return f.pairingPort }
-func (f *fakeBackend) Warnings() []runner.Problem                          { return f.warnings }
-func (f *fakeBackend) Learning() runner.Learning                           { return f.learning }
+func (f *fakeBackend) Warnings() []runner.Problem { return f.warnings }
+func (f *fakeBackend) Learning() runner.Learning  { return f.learning }
 
 func (f *fakeBackend) Status() runner.Status { return f.status }
 func (f *fakeBackend) Trigger(o runner.Options) bool {
@@ -74,10 +54,6 @@ func (f *fakeBackend) CheckRepo(ctx context.Context, repo string, prerelease boo
 	return f.checkErr
 }
 func (f *fakeBackend) RefreshLists(context.Context) { f.refreshed.Add(1) }
-func (f *fakeBackend) PairDevice(ctx context.Context, d store.Device, port int, code string) (bool, error) {
-	f.paired = append(f.paired, d.Host+" "+code)
-	return f.cpuKnown, f.pairErr
-}
 func (f *fakeBackend) Compat(ctx context.Context, st store.Settings, ids []string) (problems []runner.Problem, unchecked []string) {
 	f.compatN.Add(1)
 	if f.hold != nil {
@@ -158,16 +134,16 @@ func TestPageAndHealth(t *testing.T) {
 }
 
 func TestDeviceLifecycleAndState(t *testing.T) {
-	srv, _, fb := setup(t)
-	code, body := do(t, srv, "POST", "/api/devices", `{"name":"Living room","host":"10.0.0.6"}`, nil)
-	if code != 201 || !strings.Contains(body, `"id":"living-room"`) {
-		t.Fatalf("%d %s", code, body)
+	srv, s, fb := setup(t)
+	d, err := s.Store.AddDevice("Living room", "10.0.0.6")
+	if err != nil || d.ID != "living-room" {
+		t.Fatalf("%+v %v", d, err)
 	}
-	if code, body = do(t, srv, "PUT", "/api/devices/living-room/apps", `{"apps":["com.netflix.ninja","com.amazon.amazonvideo.livingroom"]}`, nil); code != 200 {
+	if code, body := do(t, srv, "PUT", "/api/devices/living-room/apps", `{"apps":["com.netflix.ninja","com.amazon.amazonvideo.livingroom"]}`, nil); code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}
 	fb.status = runner.Status{Results: []runner.Result{{Device: "Living room", Message: "ok", OK: true}}}
-	code, body = do(t, srv, "GET", "/api/state", "", nil)
+	code, body := do(t, srv, "GET", "/api/state", "", nil)
 	var st struct {
 		Apps    []map[string]any `json:"apps"`
 		Devices []struct {
@@ -182,10 +158,10 @@ func TestDeviceLifecycleAndState(t *testing.T) {
 	if len(st.Apps) != 17 || len(st.Devices) != 1 || len(st.Devices[0].Apps) != 2 || len(st.Devices[0].Last) != 1 {
 		t.Errorf("apps %d devices %+v", len(st.Apps), st.Devices)
 	}
-	if code, _ = do(t, srv, "DELETE", "/api/devices/living-room", "", nil); code != 200 {
+	if code, _ := do(t, srv, "DELETE", "/api/devices/living-room", "", nil); code != 200 {
 		t.Errorf("delete: %d", code)
 	}
-	if code, _ = do(t, srv, "DELETE", "/api/devices/living-room", "", nil); code != 404 {
+	if code, _ := do(t, srv, "DELETE", "/api/devices/living-room", "", nil); code != 404 {
 		t.Errorf("delete again: %d", code)
 	}
 }
@@ -194,16 +170,7 @@ func TestInputValidation(t *testing.T) {
 	srv, s, fb := setup(t)
 	_, _ = s.Store.AddDevice("TV", "10.0.0.6")
 	bad := []struct{ method, path, body string }{
-		{"POST", "/api/devices", `{"name":"x","host":"-oProxyCommand=evil"}`},
-		{"POST", "/api/devices", `{"name":"x","host":"10.0.0.6; rm -rf /"}`},
-		{"POST", "/api/devices", `{"name":"","host":"10.0.0.9"}`},
-		{"POST", "/api/devices", `{"name":"x","host":"10.0.0.9","extra":1}`},
-		{"POST", "/api/devices", `not json`},
 		{"PUT", "/api/devices/tv/apps", `{"apps":["com.evil.unknown"]}`},
-		{"POST", "/api/devices/tv/pair", `{"pair_port":80,"code":"123456"}`},
-		{"POST", "/api/devices/tv/pair", `{"pair_port":40000,"code":"12345"}`},
-		{"POST", "/api/devices/tv/pair", `{"pair_port":40000,"code":"abcdef"}`},
-		{"POST", "/api/devices/tv/pair", `{"code":"123456"}`}, // no port at all: a wiped form
 		{"POST", "/api/run", `{"device":"nope"}`},
 	}
 	for _, c := range bad {
@@ -211,8 +178,8 @@ func TestInputValidation(t *testing.T) {
 			t.Errorf("%s %s %s -> %d %s (want a 4xx)", c.method, c.path, c.body, code, body)
 		}
 	}
-	if len(fb.paired) != 0 || len(fb.triggered) != 0 {
-		t.Error("bad requests must not reach adb or the scheduler")
+	if len(fb.triggered) != 0 {
+		t.Error("bad requests must not reach the scheduler")
 	}
 	if got := len(s.Store.Settings().Devices); got != 1 {
 		t.Errorf("devices %d: bad requests must not change anything", got)
@@ -221,8 +188,8 @@ func TestInputValidation(t *testing.T) {
 
 func TestOversizedBodyIsRejected(t *testing.T) {
 	srv, _, _ := setup(t)
-	big := `{"name":"` + strings.Repeat("a", 100_000) + `","host":"10.0.0.9"}`
-	if code, _ := do(t, srv, "POST", "/api/devices", big, nil); code != http.StatusRequestEntityTooLarge {
+	big := `{"name":"` + strings.Repeat("a", 100_000) + `"}`
+	if code, _ := do(t, srv, "POST", "/api/sets", big, nil); code != http.StatusRequestEntityTooLarge {
 		t.Errorf("got %d", code)
 	}
 }
@@ -230,17 +197,17 @@ func TestOversizedBodyIsRejected(t *testing.T) {
 func TestCrossSiteProtections(t *testing.T) {
 	srv, s, _ := setup(t)
 	host := strings.TrimPrefix(srv.URL, "http://")
-	body := `{"name":"TV","host":"10.0.0.6"}`
+	body := `{"auto":true}`
 	// another web page: its Origin does not match our Host
-	if code, _ := do(t, srv, "POST", "/api/devices", body, map[string]string{"Origin": "https://evil.example"}); code != 403 {
+	if code, _ := do(t, srv, "PUT", "/api/pairing", body, map[string]string{"Origin": "https://evil.example"}); code != 403 {
 		t.Errorf("foreign origin: %d", code)
 	}
 	// a plain HTML form cannot send application/json
-	if code, _ := do(t, srv, "POST", "/api/devices", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"}); code != 415 {
+	if code, _ := do(t, srv, "PUT", "/api/pairing", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"}); code != 415 {
 		t.Errorf("form post: %d", code)
 	}
 	// same-origin is fine
-	if code, b := do(t, srv, "POST", "/api/devices", body, map[string]string{"Origin": "http://" + host}); code != 201 {
+	if code, b := do(t, srv, "PUT", "/api/pairing", body, map[string]string{"Origin": "http://" + host}); code != 200 {
 		t.Errorf("same origin: %d %s", code, b)
 	}
 	// DNS rebinding: an attacker's name pointing at this machine
@@ -298,22 +265,9 @@ func TestFaviconIsServedAsAFile(t *testing.T) {
 	}
 }
 
-func TestPairRunAndLog(t *testing.T) {
+func TestRunAndLog(t *testing.T) {
 	srv, s, fb := setup(t)
 	_, _ = s.Store.AddDevice("TV", "10.0.0.6")
-	if code, b := do(t, srv, "POST", "/api/devices/tv/pair", `{"pair_port":38000,"code":"123456"}`, nil); code != 200 || !strings.Contains(b, "10.0.0.6") {
-		t.Errorf("%d %s", code, b)
-	}
-	if len(fb.paired) != 1 || fb.paired[0] != "10.0.0.6 123456" {
-		t.Errorf("%v", fb.paired)
-	}
-	fb.pairErr = errors.New("pairing failed: wrong code")
-	if code, b := do(t, srv, "POST", "/api/devices/tv/pair", `{"pair_port":38000,"code":"000000"}`, nil); code != http.StatusBadGateway || !strings.Contains(b, "wrong code") {
-		t.Errorf("%d %s", code, b)
-	}
-	if code, _ := do(t, srv, "POST", "/api/devices/ghost/pair", `{"pair_port":38000,"code":"123456"}`, nil); code != 404 {
-		t.Errorf("unknown device: %d", code)
-	}
 	if code, _ := do(t, srv, "POST", "/api/run", `{"device":"tv","force":true}`, nil); code != 202 {
 		t.Errorf("run: %d", code)
 	}
@@ -753,20 +707,6 @@ func TestStateShowsSetsAndWhereEachAppComesFrom(t *testing.T) {
 	}
 }
 
-func TestPairMessageMentionsTheCPUWhenRead(t *testing.T) {
-	srv, s, fb := setup(t)
-	d, _ := s.Store.AddDevice("TV", "10.0.0.6")
-	_ = s.Store.SetDeviceInfo(d.ID, store.DeviceInfo{ABIs: []string{"arm64-v8a", "armeabi-v7a"}, SDK: 34})
-	fb.cpuKnown = true
-	if _, b := do(t, srv, "POST", "/api/devices/tv/pair", `{"pair_port":38000,"code":"123456"}`, nil); !strings.Contains(b, "arm64-v8a") {
-		t.Errorf("%s", b)
-	}
-	fb.cpuKnown = false
-	if _, b := do(t, srv, "POST", "/api/devices/tv/pair", `{"pair_port":38000,"code":"123456"}`, nil); !strings.Contains(b, "could not be read") {
-		t.Errorf("%s", b)
-	}
-}
-
 func TestStateCarriesLearningAndWarningsAndAnETag(t *testing.T) {
 	srv, _, fb := setup(t)
 	fb.learning = runner.Learning{Pending: []string{"Netflix"}}
@@ -818,61 +758,8 @@ func TestOverlappingSavesDoNotStartMoreWork(t *testing.T) {
 	}
 }
 
-func TestTestButtonIsQuietAndFullTestConnects(t *testing.T) {
-	srv, s, fb := setup(t)
-	_, _ = s.Store.AddDevice("TV", "10.0.0.6")
-	fb.quiet = runner.QuietCheck{Reachable: true, Port: 41234, Helper: "1234"}
-	code, b := do(t, srv, "POST", "/api/devices/tv/test", "", nil)
-	if code != 200 || !strings.Contains(b, "port 41234") || !strings.Contains(b, "no notice") || !strings.Contains(b, "version 1234") {
-		t.Fatalf("%d %s", code, b)
-	}
-	if fb.fullN.Load() != 0 || fb.quietN.Load() != 1 {
-		t.Fatalf("the plain test must not connect: full %d quiet %d", fb.fullN.Load(), fb.quietN.Load())
-	}
-	fb.quiet = runner.QuietCheck{}
-	if code, b := do(t, srv, "POST", "/api/devices/tv/test", "", nil); code != 502 || !strings.Contains(b, "No answer") {
-		t.Errorf("%d %s", code, b)
-	}
-	code, b = do(t, srv, "POST", "/api/devices/tv/test?full=1", "", nil)
-	if code != 200 || !strings.Contains(b, "port 41234") || !strings.Contains(b, "arm64-v8a") || !strings.Contains(b, "API 34") || fb.fullN.Load() != 1 {
-		t.Fatalf("%d %s", code, b)
-	}
-	fb.testErr = errors.New("could not reach TV. Wireless debugging is switched off")
-	if code, b := do(t, srv, "POST", "/api/devices/tv/test?full=1", "", nil); code != 502 || !strings.Contains(b, "switched off") {
-		t.Errorf("%d %s", code, b)
-	}
-	if code, _ := do(t, srv, "POST", "/api/devices/ghost/test", "", nil); code != 404 {
-		t.Errorf("unknown device: %d", code)
-	}
-	if code, _ := do(t, srv, "POST", "/api/devices/tv/test", "", map[string]string{"Origin": "https://evil.example"}); code != 403 {
-		t.Errorf("cross-site POST must be refused: %d", code)
-	}
-}
-
 // A pair request that fails validation must say which field was wrong. The old message named both
 // at once, so a form that had silently lost the port read as "you typed it wrong".
-func TestPairSaysWhichFieldWasWrong(t *testing.T) {
-	srv, s, fb := setup(t)
-	_, _ = s.Store.AddDevice("TV", "10.0.0.6")
-
-	// the shape the page sends when the port box has been emptied: JSON null -> 0
-	_, body := do(t, srv, "POST", "/api/devices/tv/pair", `{"pair_port":null,"code":"123456"}`, nil)
-	if !strings.Contains(body, "pairing port") || strings.Contains(body, "six digits") {
-		t.Errorf("a missing port must name the port and not blame the code: %s", body)
-	}
-	if !strings.Contains(body, "not 0") {
-		t.Errorf("say what arrived, so a wiped form is recognisable: %s", body)
-	}
-
-	_, body = do(t, srv, "POST", "/api/devices/tv/pair", `{"pair_port":38000,"code":"12345"}`, nil)
-	if !strings.Contains(body, "six digits") || strings.Contains(body, "pairing port must") {
-		t.Errorf("a short code must name the code: %s", body)
-	}
-	if len(fb.paired) != 0 {
-		t.Errorf("neither reaches adb: %v", fb.paired)
-	}
-}
-
 type fakeNotifier struct {
 	on  bool
 	err error

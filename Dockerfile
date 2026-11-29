@@ -39,24 +39,22 @@ RUN echo "tools refresh: ${TOOLS_REFRESH}" && test -n "${MORPHE_VERSION}" && tes
     echo "${MORPHE_SHA256#sha256:}  /morphe.jar" | sha256sum -c -
 
 # ── Stage 3: runtime ──────────────────────────────────────────────────────────
-# Morphe needs a Java runtime, adb and apksigner come from apt, so this is not distroless.
+# Morphe needs a Java runtime, apksigner comes from apt, so this is not distroless.
 FROM eclipse-temurin:21-jre-noble
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
-      android-tools-adb apksigner ca-certificates \
+      apksigner ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user (UID 65532, like the Chainguard images used elsewhere). HOME lives in the data
-# volume so adb's pairing keys survive container re-creation. Morphe keeps its own data next to
+# volume. Morphe keeps its own data next to
 # the jar (/opt/morphe/morphe-data), which must be writable.
 RUN groupadd --gid 65532 nonroot && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /data/home nonroot && \
-    mkdir -p /opt/morphe/morphe-data /data/home/.android /data/work && \
+    mkdir -p /opt/morphe/morphe-data /data/home /data/work && \
     chown -R 65532:65532 /opt/morphe /data
 
 COPY --from=tools --chown=65532:65532 /morphe.jar /opt/morphe/morphe.jar
 COPY --from=builder /build/tv-patcher /usr/local/bin/tv-patcher
-# the boot helper app tv-patcher puts on each TV over ADB (built by CI: bootadb/build.sh)
-COPY bootadb/out/bootadb.apk /opt/bootadb/bootadb.apk
 # the TV Patcher app each TV runs: served at /agent.apk and offered to the TVs as their own update
 # (built by CI: tvagent/build.sh)
 COPY --chown=65532:65532 tvagent/out/tvagent.apk /opt/tvagent/tvagent.apk

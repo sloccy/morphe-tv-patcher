@@ -32,7 +32,6 @@ func TestDevicesPersistAndIDsAreUnique(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.SetInstall(a.ID, "com.a", Install{APKVersion: "1.0", PatchesVersion: "v1"})
-	_ = s.SetPort(a.ID, 41234)
 	_ = s.UpdateApp("com.a", func(x *AppState) { x.SignerSHA256 = "ab" })
 
 	s2, err := Open(dir) // reload from disk
@@ -46,7 +45,7 @@ func TestDevicesPersistAndIDsAreUnique(t *testing.T) {
 	if in, ok := s2.Install(a.ID, "com.a"); !ok || in.APKVersion != "1.0" {
 		t.Errorf("%+v %v", in, ok)
 	}
-	if s2.Port(a.ID) != 41234 || s2.App("com.a").SignerSHA256 != "ab" {
+	if s2.App("com.a").SignerSHA256 != "ab" {
 		t.Error("port or app state lost")
 	}
 }
@@ -55,11 +54,10 @@ func TestRemoveDeviceForgetsItsInstalls(t *testing.T) {
 	s, _ := Open(t.TempDir())
 	d, _ := s.AddDevice("TV", "10.0.0.6")
 	_ = s.SetInstall(d.ID, "com.a", Install{APKVersion: "1"})
-	_ = s.SetPort(d.ID, 1111)
 	if err := s.RemoveDevice(d.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.Install(d.ID, "com.a"); ok || s.Port(d.ID) != 0 || len(s.Settings().Devices) != 0 {
+	if _, ok := s.Install(d.ID, "com.a"); ok || len(s.Settings().Devices) != 0 {
 		t.Error("device data should be gone")
 	}
 	if s.RemoveDevice("nope") == nil {
