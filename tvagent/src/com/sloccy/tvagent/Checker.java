@@ -151,6 +151,12 @@ final class Checker {
                 log.line("THE APP CRASHED BEFORE THIS CHECK:\n" + crash);
                 problems.add(new Problem("crash", "TV Patcher crashed earlier: " + Http.clip(crash.replace('\n', ' '), 300), true));
             }
+            // Once the accessibility service has been on, finding it off is worth one message: installs that need a button
+            // pressed would wait for someone. A TV where it was never switched on says nothing.
+            if (Accesses.puppetEnabled(ctx)) prefs.putInt("puppet_was_on", 1);
+            else if (prefs.getInt("puppet_was_on", 0) == 1) {
+                problems.add(new Problem("puppet", "The accessibility service (\"Operate the TV for you\") is switched off, so installs that need a button pressed will wait until it is switched on again in Settings → Accessibility, or from TV Patcher's Settings.", false));
+            }
             flushOutbox();
             step("Asking the server");
             JSONObject m;
@@ -798,6 +804,7 @@ final class Checker {
 
     private static String recovered(String key) {
         if (key.equals("server")) return "the server is reachable again";
+        if (key.equals("puppet")) return "the accessibility service is on again";
         if (key.startsWith("pending:")) return key.substring(8) + " no longer needs a confirmation";
         if (key.startsWith("app:")) return key.substring(4) + " is fine again";
         return key + " is fine again";

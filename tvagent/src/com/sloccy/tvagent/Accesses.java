@@ -1,6 +1,5 @@
 package com.sloccy.tvagent;
 
-import android.app.AlarmManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -98,10 +97,6 @@ final class Accesses {
                 DeviceFacts::canDrawOverlays, "Overlay|DrawOverApps|SystemAlert", true)
                 .intent(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me))
                 .path("Settings → Apps → Special app access → Display over other apps").nav("apps", "special app access", "display over"));
-        l.add(new Access("alarms", "Exact alarms", "not needed now (checks are batched with the system's other wake-ups); allowed in case a later version wants it", DeviceFacts::canScheduleExactAlarms,
-                "AlarmsAndReminders|ScheduleExactAlarm", true)
-                .intent(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, me))
-                .path("Settings → Apps → Special app access → Alarms & reminders").nav("apps", "special app access", "alarms"));
         l.add(new Access("write", "Modify system settings", "for a future setting that needs it", DeviceFacts::canWriteSettings,
                 "WriteSettings|ModifySystem", true)
                 .intent(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, me))
@@ -113,7 +108,6 @@ final class Accesses {
         l.add(new Access("appinfo", "App info", "Android's own page for this app, where every other switch lives", x -> true,
                 "InstalledAppDetails|AppInfo", false)
                 .intent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me)));
-        if (Build.VERSION.SDK_INT < 31) l.removeIf(a -> a.key.equals("alarms"));
         return l;
     }
 
@@ -122,10 +116,5 @@ final class Accesses {
             if (a.key.equals(key)) return a;
         }
         return null;
-    }
-
-    static boolean exactAlarms(Context c) {
-        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-        return am != null && am.canScheduleExactAlarms();
     }
 }

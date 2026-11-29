@@ -80,7 +80,7 @@ final class DeviceFacts {
         b.append("unused-app hibernation exempt: ").append(hibernationExempt(c)).append('\n');
         b.append("access: install apps ").append(canInstall(c)).append(", usage ").append(usage)
                 .append(", battery ").append(batteryExempt(c))
-                .append(", overlay ").append(canDrawOverlays(c)).append(", exact alarms ").append(canScheduleExactAlarms(c))
+                .append(", overlay ").append(canDrawOverlays(c))
                 .append(", write settings ").append(canWriteSettings(c)).append(", background data ").append(backgroundDataAllowed(c)).append('\n');
         b.append("network: ").append(network(c)).append('\n');
         b.append(SettingsMap.describe(c, false));
@@ -233,15 +233,6 @@ final class DeviceFacts {
     static boolean canDrawOverlays(Context c) {
         try {
             return Settings.canDrawOverlays(c);
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    static boolean canScheduleExactAlarms(Context c) {
-        try {
-            android.app.AlarmManager am = (android.app.AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-            return am != null && am.canScheduleExactAlarms();
         } catch (Exception e) {
             return false;
         }

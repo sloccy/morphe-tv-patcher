@@ -138,7 +138,7 @@ the TV offers, so a dialog it does not recognise shows up there.
 Worth knowing before trusting any phone-oriented assumption on a Google TV:
 
 - **Settings screens.** The standard actions for battery optimisation, data saver and default apps open a no-op stub
-  (`EmptyStubActivity`) that closes at once. Install-unknown-apps, usage access, display-over-other-apps and exact alarms
+  (`EmptyStubActivity`) that closes at once. Install-unknown-apps, usage access, display-over-other-apps
   have real screens under `com.android.tv.settings/.device.apps.specialaccess`. Battery optimisation is **"Energy
   optimization"** under Settings → Apps → Special app access (a list of every app; OK on a row toggles *Optimizing energy
   use* ↔ *Not optimized*), and the unused-app setting is Settings → Apps → **Unused apps**. The app finds these by clicking
@@ -152,6 +152,9 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   service listens only for which app comes to the front (no content changes, no view contents); it listens closely only while an
   install it started or a grant run is under way, and goes quiet ten seconds after. An installed app's identity is read once
   and remembered until its file changes.
+- **If the accessibility service gets switched off,** the next check sends one Telegram message (and an all-clear when it is on again),
+  but only for a TV where it had been on. A force-stop also cancels the app's scheduled checks, so the app cannot say so itself; the
+  server's "has not checked in" message (`AGENT_ALERT_AFTER`) covers that.
 - **Updates keep the accessibility service on;** force-stopping the app turns it off.
 - **Installer of record.** Apps installed over ADB have none, so Android asks before updating them. Reinstalling each once from
   TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that Android allows silent updates, but not
