@@ -264,6 +264,15 @@ public final class PuppetService extends AccessibilityService {
                 btnIds.add(id == null ? "" : id);
                 btnNodes.add(n);
             }
+            else if (n.isClickable() && text.isEmpty() && !n.isCheckable()) {
+                // a row whose label is a child text view (Android TV's own uninstall screen: "OK" and "Cancel" are rows like this)
+                String inner = firstText(n, 0);
+                if (!inner.isEmpty()) {
+                    btnTexts.add(inner);
+                    btnIds.add("");
+                    btnNodes.add(n);
+                }
+            }
             if (n.isCheckable()) {
                 checkable.add(true);
                 checked.add(n.isChecked());
@@ -272,6 +281,20 @@ public final class PuppetService extends AccessibilityService {
             if (scrollable == null && n.isScrollable()) scrollable = n;
             for (int i = 0; i < n.getChildCount(); i++) read(n.getChild(i), depth + 1);
         }
+    }
+
+    /** The first text found under a node (not the node's own), or "". */
+    private static String firstText(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 4) return "";
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo c = n.getChild(i);
+            if (c == null) continue;
+            CharSequence t = c.getText() != null ? c.getText() : c.getContentDescription();
+            if (t != null && !t.toString().trim().isEmpty()) return t.toString().trim();
+            String deeper = firstText(c, depth + 1);
+            if (!deeper.isEmpty()) return deeper;
+        }
+        return "";
     }
 
     private static boolean click(AccessibilityNodeInfo n) {
