@@ -386,7 +386,7 @@ final class Checker {
             in.versionName = pi.versionName == null ? "" : pi.versionName;
             in.versionCode = pi.getLongVersionCode();
             in.signer = signerOf(pi);
-            in.contentId = ContentId.of(new File(pi.applicationInfo.sourceDir), in.signer);
+            in.contentId = contentIdOf(pkg, new File(pi.applicationInfo.sourceDir), in.versionCode, in.signer);
             return in;
         } catch (PackageManager.NameNotFoundException e) {
             return null;
@@ -395,6 +395,21 @@ final class Checker {
             log.error("cannot read the installed " + pkg, e);
             return in;
         }
+    }
+
+    /**
+     * What an installed APK installs. Reading it means opening the file and listing every entry, which for a big app
+     * is real work, and the answer only changes when the file does: so it is remembered against the file's path, size,
+     * modification time, version and signer, and any difference at all works it out again.
+     */
+    private String contentIdOf(String pkg, File apk, long versionCode, String signer) throws Exception {
+        String key = apk.getPath() + "|" + apk.length() + "|" + apk.lastModified() + "|" + versionCode + "|" + signer;
+        String saved = prefs.get("cid_" + pkg);
+        int nl = saved.indexOf('\n');
+        if (nl > 0 && saved.substring(0, nl).equals(key)) return saved.substring(nl + 1);
+        String id = ContentId.of(apk, signer);
+        prefs.put("cid_" + pkg, key + "\n" + id);
+        return id;
     }
 
     private static String signerOf(PackageInfo pi) throws Exception {

@@ -26,6 +26,7 @@ final class Puppet {
     private static volatile PuppetRules.Expect expectation;
     private static final ArrayDeque<String> RING = new ArrayDeque<>();
     private static final int RING_MAX = 300;
+    private static final java.text.SimpleDateFormat STAMP = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US);
     private static final long FILE_MAX = 64 * 1024;
     private static volatile File file;
 
@@ -38,10 +39,12 @@ final class Puppet {
     static void expect(String kind, String pkg, String label) {
         expectation = new PuppetRules.Expect(kind, pkg, label, System.currentTimeMillis() + 3 * 60_000L);
         line("expecting the system to ask about " + kind + " of " + pkg + " (\"" + label + "\")");
+        PuppetService.listen(0); // listen closely before the system's dialog can appear
     }
 
     static void clear() {
         expectation = null;
+        PuppetService.listen(10_000L); // a little grace, then back to listening only for which app is in front
     }
 
     /** The live expectation, or null (none, or it ran out). */
@@ -55,7 +58,7 @@ final class Puppet {
         AgentLog l = sink;
         if (l != null) l.line("puppet: " + s);
         synchronized (RING) {
-            String stamped = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + s;
+            String stamped = STAMP.format(new java.util.Date()) + " " + s; // inside the lock: SimpleDateFormat is not thread-safe
             RING.addLast(stamped);
             while (RING.size() > RING_MAX) RING.removeFirst();
             File f = file;

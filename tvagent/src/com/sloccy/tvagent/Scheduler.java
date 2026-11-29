@@ -53,7 +53,10 @@ final class Scheduler {
         PendingIntent pi = PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         long every = Math.max(15, prefs.intervalMinutes()) * 60_000L;
         long at = SystemClock.elapsedRealtime() + every;
-        if (DeviceFacts.canScheduleExactAlarms(c)) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+        // While the keep-alive connection is answering, the alarm is only a backstop and may be batched with other wake-ups;
+        // an exact one (which wakes the CPU on the dot) is for when that connection is not working.
+        boolean healthy = prefs.keepAlive() && System.currentTimeMillis() - prefs.getLong("keepalive_ok_at", 0) < 3 * 60_000L;
+        if (!healthy && DeviceFacts.canScheduleExactAlarms(c)) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
         else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
     }
 

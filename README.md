@@ -147,6 +147,10 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   itself off) until it is allowed. An app cannot read or change that state itself. Once, with ADB:
   `adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow`; or by hand: Settings → Apps → TV Patcher →
   menu → *Allow restricted settings* (only offered after one blocked attempt).
+- **Idle cost.** The accessibility service listens only for which app comes to the front (no content changes, no view
+  contents). It listens closely only while an install it started or a grant run is under way, and goes quiet again ten
+  seconds after. An installed app's identity is read once and remembered until its file changes. While the server connection
+  is answering, the backup alarm is inexact.
 - **Updates keep the accessibility service on;** force-stopping the app turns it off.
 - **Installer of record.** Apps installed over ADB have none, so Android asks before updating them. Reinstalling each once from
   TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that Android allows silent updates, but not

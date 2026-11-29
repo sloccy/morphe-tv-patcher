@@ -1,6 +1,7 @@
 package com.sloccy.tvagent;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
@@ -29,6 +30,7 @@ public final class PuppetService extends AccessibilityService {
     private static final long SCREEN_OPEN_MS = 3_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean deepNow = true; // what the system was last told; the XML starts quiet, applyInfo() corrects it once connected
     private String lastLogged = "";
     private long lastEventLog;
 
@@ -61,6 +63,7 @@ public final class PuppetService extends AccessibilityService {
             Puppet.connected = true;
             Puppet.line("service connected (restricted settings: " + DeviceFacts.restrictedSettings(this) + ")");
             appLabel = getPackageManager().getApplicationLabel(getApplicationInfo()).toString();
+            applyInfo();
         } catch (Throwable t) {
             Puppet.line("onServiceConnected failed: " + t);
         }
@@ -85,6 +88,48 @@ public final class PuppetService extends AccessibilityService {
     @Override
     public void onInterrupt() {
         // nothing to stop: every step is a single click
+    }
+
+    /**
+     * Re-reads what the service needs to hear, after a delay. Idle, it only needs to know which app came to the front
+     * (window changes); every UI change of every app would wake this process for nothing. While an install or a grant
+     * run is under way it also hears content changes, because that is how it sees a dialog's buttons appear.
+     */
+    static void listen(long delayMs) {
+        PuppetService s = instance;
+        if (s == null) return;
+        s.main.postDelayed(s::applyInfo, delayMs);
+    }
+
+    private void applyInfo() {
+        try {
+            boolean deep = Puppet.expecting() != null || queue != null;
+            if (deep == deepNow) {
+                PuppetRules.Expect e = Puppet.expecting();
+                if (deep && e != null && queue == null) { // look again when the expectation runs out
+                    main.postDelayed(this::applyInfo, Math.max(1000L, e.until - System.currentTimeMillis() + 10_000L));
+                }
+                return;
+            }
+            AccessibilityServiceInfo i = getServiceInfo();
+            if (i == null) return;
+            if (deep) {
+                i.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+                i.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                        | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+                i.notificationTimeout = 150;
+            } else {
+                i.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+                i.flags = 0;
+                i.notificationTimeout = 500;
+            }
+            setServiceInfo(i);
+            deepNow = deep;
+            PuppetRules.Expect e = Puppet.expecting();
+            if (deep && queue == null && e != null) main.postDelayed(this::applyInfo, Math.max(1000L, e.until - System.currentTimeMillis() + 10_000L));
+        } catch (Throwable t) {
+            Puppet.line("could not change what it listens to: " + t);
+        }
     }
 
     /** Starts switching on every access in keys that is off. Called from the app's screen. */
@@ -272,6 +317,7 @@ public final class PuppetService extends AccessibilityService {
         }
         report.clear();
         qi = -1;
+        applyInfo();
         Puppet.line("granting " + queue.size() + " accesses by itself");
         next();
     }
@@ -447,6 +493,7 @@ public final class PuppetService extends AccessibilityService {
         new Prefs(this).put("grant_report", b.toString().trim());
         Puppet.line("finished granting:\n" + b);
         queue = null;
+        listen(10_000L);
         Intent back = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         try {
             startActivity(back);
