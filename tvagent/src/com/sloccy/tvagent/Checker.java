@@ -57,6 +57,11 @@ final class Checker {
         }
 
         @Override
+        public boolean allowed() {
+            return !DeviceFacts.viewing(ctx); // never a dialog over what someone is watching
+        }
+
+        @Override
         public long patienceMs() {
             return 90_000L;
         }
@@ -485,6 +490,11 @@ final class Checker {
                 done(pkg, name, have, version, forceSeq, apk);
                 return;
             }
+            if (r.deferred) { // held back on purpose while someone watches: quiet, and tried again at the next check
+                log.line("    " + name + " waits until the TV is not being watched");
+                item(pkg, name, "deferred", "waiting until you are not watching", have == null ? "" : have.versionName, version);
+                return;
+            }
             if (r.needsUser) {
                 String why = name + " is waiting for Android's confirmation. TV Patcher finishes it by itself when it is opened or the TV is turned on"
                         + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to finish in the background)") + ".";
@@ -515,6 +525,10 @@ final class Checker {
             step("Uninstalling " + name);
             Installer.Result u = Installer.uninstall(ctx, ip, confirmLauncher(), log);
             log.line("    uninstall result: " + u);
+            if (u.deferred) {
+                item(pkg, name, "deferred", "waiting until you are not watching", have == null ? "" : have.versionName, version);
+                return;
+            }
             if (!u.ok()) {
                 String why = name + ": the uninstall did not happen (" + u.message + ")";
                 item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);

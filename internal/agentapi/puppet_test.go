@@ -73,6 +73,16 @@ public class Main {
     p("restricted_ignored", PuppetRules.restricted(34, 1));
     p("restricted_errored", PuppetRules.restricted(34, 2));
     p("restricted_unknown", PuppetRules.restricted(34, 3));
+    java.util.Set<String> quiet = new java.util.HashSet<>(Arrays.asList("com.spocky.projengmenu", "com.google.android.apps.tv.dreamx"));
+    String me = "com.sloccy.tvagent";
+    p("view_screen_off", PuppetRules.viewing(false, true, "com.netflix.ninja", quiet, me));
+    p("view_playing", PuppetRules.viewing(true, true, "com.spocky.projengmenu", quiet, me));
+    p("view_app_in_front", PuppetRules.viewing(true, false, "com.netflix.ninja.clone", quiet, me));
+    p("view_home_screen", PuppetRules.viewing(true, false, "com.spocky.projengmenu", quiet, me));
+    p("view_screensaver", PuppetRules.viewing(true, false, "com.google.android.apps.tv.dreamx", quiet, me));
+    p("view_settings", PuppetRules.viewing(true, false, "com.android.tv.settings", quiet, me));
+    p("view_our_own_app", PuppetRules.viewing(true, false, me, quiet, me));
+    p("view_unknown_front_silent", PuppetRules.viewing(true, false, null, quiet, me));
     p("readable_installer", PuppetRules.readable(PI));
     p("readable_netflix", PuppetRules.readable("com.netflix.ninja"));
     p("readable_tv_settings", PuppetRules.readable("com.android.tv.settings"));
@@ -95,7 +105,9 @@ public class Main {
 		"battery_choice":   "1",
 		"label_exact_wins": "2", "label_contains": "0", "label_spelling": "0", "label_prefers_exact": "1", "label_none": "-1", "label_other_name": "1", "label_first_name_wins": "1",
 		"restricted_old_android": "not applicable", "restricted_allowed": "allowed", "restricted_ignored": "blocked",
-		"restricted_errored": "blocked", "restricted_unknown": "unknown", "readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
+		"restricted_errored": "blocked", "restricted_unknown": "unknown", "view_screen_off": "false", "view_playing": "true", "view_app_in_front": "true", "view_home_screen": "false",
+		"view_screensaver": "false", "view_settings": "false", "view_our_own_app": "false", "view_unknown_front_silent": "false",
+		"readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
 	}
 	seen := map[string]string{}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(got)), "\n") {

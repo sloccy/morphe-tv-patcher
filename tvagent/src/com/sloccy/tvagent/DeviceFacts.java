@@ -4,6 +4,7 @@ import android.app.AppOpsManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
@@ -137,6 +138,26 @@ final class DeviceFacts {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Packages that are the TV doing nothing: the launchers (whichever are installed) and the screensaver. */
+    static java.util.Set<String> quietPackages(Context c) {
+        java.util.Set<String> q = new java.util.HashSet<>();
+        q.add("com.google.android.apps.tv.dreamx");
+        q.add("com.google.android.tvlauncher");
+        q.add("com.google.android.apps.tv.launcherx");
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            for (android.content.pm.ResolveInfo ri : c.getPackageManager().queryIntentActivities(home, 0)) q.add(ri.activityInfo.packageName);
+        } catch (Exception ignored) {
+            // the fixed names above still apply
+        }
+        return q;
+    }
+
+    /** Whether someone is watching right now: no Android dialog may be shown over the screen when this is true. */
+    static boolean viewing(Context c) {
+        return PuppetRules.viewing(screenOn(c), playing(c), foregroundPackage(c), quietPackages(c), c.getPackageName());
     }
 
     static boolean screenOn(Context c) {

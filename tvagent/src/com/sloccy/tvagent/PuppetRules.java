@@ -92,6 +92,20 @@ final class PuppetRules {
         return -1;
     }
 
+    /**
+     * Whether someone is watching the TV, which is when nothing may pop a dialog over the screen. Not watching: the screen is
+     * off, or nothing is playing and what is in front is the home screen, the screensaver, Settings, the installer or TV
+     * Patcher itself. Watching: something is playing, or any other app is in front. quiet lists the packages that count as
+     * "not watching" (the launchers, the screensaver); front is null when it cannot be known, in which case only sound counts.
+     */
+    static boolean viewing(boolean screenOn, boolean playing, String front, Set<String> quiet, String self) {
+        if (!screenOn) return false;
+        if (playing) return true;
+        if (front == null) return false;
+        if (front.equals(self) || isSettings(front) || isInstaller(front) || quiet.contains(front)) return false;
+        return true;
+    }
+
     /** The row on a settings list whose text is this app's name, or -1. */
     static int pickRow(List<String> texts, String label) {
         String want = norm(label);

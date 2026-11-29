@@ -29,6 +29,11 @@ final class Installer {
     interface Launcher {
         void launch(Intent confirm);
 
+        /** Whether a screen may be shown right now. A background launcher says no while someone is watching. */
+        default boolean allowed() {
+            return true;
+        }
+
         /** How long to wait for the person (or the puppeteer) to answer a screen it started. */
         default long patienceMs() {
             return 10 * 60_000L;
@@ -41,6 +46,7 @@ final class Installer {
         String other = "";              // EXTRA_OTHER_PACKAGE_NAME: the app that is in the way
         boolean timedOut;
         boolean needsUser;              // it wanted a confirmation, and nobody was there to give it
+        boolean deferred;               // ...because someone is watching, so it was held back on purpose
 
         boolean ok() { return status == PackageInstaller.STATUS_SUCCESS; }
 
@@ -191,7 +197,9 @@ final class Installer {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             @SuppressWarnings("deprecation") // the typed form needs Android 13; this app runs on 12
             Intent confirm = (Intent) i.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (w.launcher != null && confirm != null) {
+            boolean watching = w.launcher != null && !w.launcher.allowed();
+            if (watching) w.log.line("someone is watching: not showing the confirmation over it, it waits until they are not");
+            if (w.launcher != null && confirm != null && !watching) {
                 w.log.line("showing the confirmation on the TV");
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 w.launcher.launch(confirm); // the real answer follows after the person decides
@@ -201,6 +209,7 @@ final class Installer {
             r.status = status;
             r.message = msg == null ? "" : msg;
             r.needsUser = true;
+            r.deferred = watching;
             if (w.session >= 0) {
                 try { c.getPackageManager().getPackageInstaller().abandonSession(w.session); } catch (Exception ignored) { /* gone */ }
             }

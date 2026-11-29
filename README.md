@@ -86,6 +86,12 @@ one request open to the server (a small foreground service, switchable in its Se
 seconds. A TV in deep standby hears about it at its next scheduled check (at most the interval, an hour by
 default) and when it is turned on. The page shows when each TV last checked in and what it said.
 
+**Never over what you are watching.** The confirmation screens above are only ever started by TV Patcher on its own while
+nobody is watching: the screen is off, or nothing is playing and the home screen, the screensaver, Settings or TV Patcher is in
+front. If something is playing, or any other app is in front, the change is held back (quietly, with no message) and tried again
+at the next check or when the TV is turned on. The one exception is something you press on the TV yourself (**Check now**, or OK
+on an app). Updates Android allows silently never show anything; only the app in front is skipped.
+
 **What Android still insists on asking.** Android always shows a screen before an uninstall and before an app's
 first install. TV Patcher starts it by itself (from the background when it has **Display over other apps**, or
 whenever the app is open or the TV is turned on) and, with **Operate the TV for you** on, presses it. An app
