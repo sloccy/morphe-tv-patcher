@@ -106,14 +106,14 @@ final class SettingsMap {
         if (a.nav != null) {
             // special accesses live under Apps -> Special app access, not under the app itself: from the Apps page it is one step in
             Intent apps = new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
-            if (resolves(c, apps)) {
-                if (forPuppet) out.add(new Attempt("clicking through from the Apps page", apps, java.util.Arrays.copyOfRange(a.nav, 1, a.nav.length)));
-                else out.add(new Attempt("the Apps page (then Special app access)", apps));
-            }
             Intent home = new Intent(Settings.ACTION_SETTINGS);
-            if (resolves(c, home)) {
-                if (forPuppet) out.add(new Attempt("clicking through the Settings menus", home, a.nav));
-                else out.add(new Attempt("Settings (follow the path shown)", home));
+            if (forPuppet) {
+                // from Settings' front page is the route that has been seen to work on a real TV; the Apps page is the shortcut
+                if (resolves(c, home)) out.add(new Attempt("clicking through the Settings menus", home, a.nav));
+                if (resolves(c, apps)) out.add(new Attempt("clicking through from the Apps page", apps, java.util.Arrays.copyOfRange(a.nav, 1, a.nav.length)));
+            } else {
+                if (resolves(c, apps)) out.add(new Attempt("the Apps page (then Special app access)", apps));
+                if (resolves(c, home)) out.add(new Attempt("Settings (follow the path shown)", home));
             }
         }
         // the app's own info page comes last, and only for a person: the special accesses are not on it, so there is

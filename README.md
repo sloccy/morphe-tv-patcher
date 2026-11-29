@@ -129,6 +129,33 @@ reads the *contents* of installer and Settings windows only, and only while it h
 sees and presses while doing them is in the debug log (`Send the debug log`), together with the settings screens
 the TV offers, so a dialog it does not recognise shows up there.
 
+### What was learned on a real TV (onn 4K Pro, Android 14)
+
+Worth knowing before trusting any phone-oriented assumption on a Google TV:
+
+- **Settings screens.** The standard actions for battery optimisation, data saver and default apps open a no-op stub
+  (`EmptyStubActivity`) that closes at once. Install-unknown-apps, usage access, display-over-other-apps and exact alarms
+  have real screens under `com.android.tv.settings/.device.apps.specialaccess`. Battery optimisation is **"Energy
+  optimization"** under Settings → Apps → Special app access (a list of every app; OK on a row toggles *Optimizing energy
+  use* ↔ *Not optimized*), and the unused-app setting is Settings → Apps → **Unused apps**. The app finds these by clicking
+  through the menus (the lists only move with the D-pad), using this TV's own names.
+- **Restricted settings.** Android 13+ blocks a sideloaded app from being an accessibility service (the switch silently turns
+  itself off) until it is allowed. An app cannot read or change that state itself. Once, with ADB:
+  `adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow`; or by hand: Settings → Apps → TV Patcher →
+  menu → *Allow restricted settings* (only offered after one blocked attempt).
+- **Updates keep the accessibility service on;** force-stopping the app turns it off.
+- **Installer of record.** Apps installed over ADB have none, so Android asks before updating them. Reinstalling each once from
+  TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that Android allows silent updates, but not
+  within a few days of an app's last update, so an update soon after another still shows Android's dialog (which the
+  puppeteer presses).
+- **An optional one-time ADB bootstrap** (only if you have ADB handy; nothing in normal operation needs it) that does the manual steps
+  in one go: install with `adb install -r -i com.sloccy.tvagent tvagent.apk` (makes TV Patcher its own installer so its updates are
+  silent), then the `appops` line above, `appops set com.sloccy.tvagent AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore`, and add
+  `com.sloccy.tvagent/com.sloccy.tvagent.PuppetService` to `settings get secure enabled_accessibility_services` (keep what is
+  already there, colon-separated).
+- **Troubleshooting.** `adb logcat -s TVPatcher` shows what the accessibility service sees and presses. Running
+  `uiautomator dump` briefly unbinds every accessibility service, which looks like a crash loop in that log but is not.
+
 **Trust.** The app downloads over plain HTTP on your LAN, so a fixed address on a trusted network is
 the assumption (the same one as the page). Each TV has its own token; the page can unpair it. A
 download is only accepted if its SHA-256 matches the list, its package is the expected one, and
