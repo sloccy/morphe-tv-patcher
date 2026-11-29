@@ -25,7 +25,7 @@ import java.util.List;
  */
 public final class PuppetService extends AccessibilityService {
     private static PuppetService instance;
-    private static final long STEP_TIMEOUT_MS = 25_000L; // one way of reaching a setting gets this long
+    private static final long STEP_TIMEOUT_MS = 60_000L; // one way of reaching a setting gets this long (a TV's lists are long and move one step at a time)
     private static final long SCREEN_OPEN_MS = 3_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -328,9 +328,9 @@ public final class PuppetService extends AccessibilityService {
                 click(s.textNodes.get(i));
                 navStep++;
                 scrolls = 0;
-            } else if (s.scrollable != null && scrolls < 8) { // further down the list
+            } else if (scrolls < 160) { // further down the list
                 scrolls++;
-                s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                moveDown(s);
             }
             return;
         }
@@ -360,9 +360,9 @@ public final class PuppetService extends AccessibilityService {
             stage = sw != null ? 2 : 1;
             return;
         }
-        if (row < 0 && stage == 0 && s.scrollable != null && scrolls < 8) { // our app is further down the list
+        if (row < 0 && stage == 0 && scrolls < 160) { // our app is further down the list
             scrolls++;
-            s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            moveDown(s);
             return;
         }
         int off = PuppetRules.pickSwitchOff(s.checkable, s.checked);
@@ -371,6 +371,18 @@ public final class PuppetService extends AccessibilityService {
             click(s.checkNodes.get(off));
             clickedAt = now;
             stage = 2;
+        }
+    }
+
+    /**
+     * One step down a list. A TV's lists move with the D-pad, and the accessibility "scroll" command often does nothing on
+     * them, so press down (Android 13+); the scroll command is the fallback.
+     */
+    private void moveDown(Snap s) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            for (int i = 0; i < 3; i++) main.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_DPAD_DOWN), i * 90L);
+        } else if (s.scrollable != null) {
+            s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
         }
     }
 

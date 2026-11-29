@@ -104,16 +104,23 @@ final class PuppetRules {
     /**
      * The entry on a settings list that is this step of a path (such as "Special app access"): the one whose text is exactly
      * that, else the first that contains it, ignoring case. A keyword rather than the whole label lets "Battery optimi"
-     * match both "optimization" and "optimisation".
+     * match both "optimization" and "optimisation"; several names can be given with "|" because makers rename these
+     * screens (this TV calls battery optimisation "Energy optimization").
      */
     static int pickLabel(List<String> texts, String keyword) {
-        String want = norm(keyword);
-        if (want.isEmpty()) return -1;
-        for (int i = 0; i < texts.size(); i++) {
-            if (norm(texts.get(i)).equals(want)) return i;
+        for (String alt : keyword.split("\\|")) {
+            String want = norm(alt);
+            if (want.isEmpty()) continue;
+            for (int i = 0; i < texts.size(); i++) {
+                if (norm(texts.get(i)).equals(want)) return i;
+            }
         }
-        for (int i = 0; i < texts.size(); i++) {
-            if (norm(texts.get(i)).contains(want)) return i;
+        for (String alt : keyword.split("\\|")) {
+            String want = norm(alt);
+            if (want.isEmpty()) continue;
+            for (int i = 0; i < texts.size(); i++) {
+                if (norm(texts.get(i)).contains(want)) return i;
+            }
         }
         return -1;
     }

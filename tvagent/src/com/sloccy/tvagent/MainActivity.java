@@ -418,8 +418,6 @@ public final class MainActivity extends Activity {
         space(6);
         for (Accesses.Access a : Accesses.all(this)) accessRow(a);
         space(6);
-        text("Android pausing unused apps: TV Patcher is " + (DeviceFacts.hibernationExempt(this) ? "exempt" : "not exempt")
-                + ". This TV has no setting for it that can be opened; the connection TV Patcher keeps open to the server is what keeps it in use.", 16, Ui.MUTED, false);
         space(8);
         button("Back", true, this::showSettings);
         focusFirst();

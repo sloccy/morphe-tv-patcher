@@ -66,6 +66,8 @@ public class Main {
     p("label_spelling", PuppetRules.pickLabel(L("Battery optimisation"), "battery optimi"));
     p("label_prefers_exact", PuppetRules.pickLabel(L("See all apps", "Apps"), "apps"));
     p("label_none", PuppetRules.pickLabel(L("Network", "Sound"), "apps"));
+    p("label_other_name", PuppetRules.pickLabel(L("Usage access", "Energy optimization", "Display over other apps"), "battery optimi|energy optimi"));
+    p("label_first_name_wins", PuppetRules.pickLabel(L("Energy optimization", "Battery optimization"), "battery optimi|energy optimi"));
     p("restricted_old_android", PuppetRules.restricted(31, 1));
     p("restricted_allowed", PuppetRules.restricted(34, 0));
     p("restricted_ignored", PuppetRules.restricted(34, 1));
@@ -91,7 +93,7 @@ public class Main {
 		"uninstall_ok": "1", "uninstall_does_not_press_update": "-1", "positive_id_but_cancel_text": "-1",
 		"tiny_label_does_not_match_everything": "-1", "row": "1", "no_row": "-1", "switch_off": "2", "no_switch_off": "-1",
 		"battery_choice":   "1",
-		"label_exact_wins": "2", "label_contains": "0", "label_spelling": "0", "label_prefers_exact": "1", "label_none": "-1",
+		"label_exact_wins": "2", "label_contains": "0", "label_spelling": "0", "label_prefers_exact": "1", "label_none": "-1", "label_other_name": "1", "label_first_name_wins": "1",
 		"restricted_old_android": "not applicable", "restricted_allowed": "allowed", "restricted_ignored": "blocked",
 		"restricted_errored": "blocked", "restricted_unknown": "unknown", "readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
 	}

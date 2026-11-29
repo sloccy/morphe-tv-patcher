@@ -90,7 +90,10 @@ final class Accesses {
                 "HighPower|BatteryOptim|IgnoreBattery", true)
                 .intent(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 .intent(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, me))
-                .path("Settings → Apps → Special app access → Battery optimization").nav("apps", "special app access", "battery optimi"));
+                .path("Settings → Apps → Special app access → Energy optimization (battery optimization)").nav("apps", "special app access", "energy optimi|battery optimi"));
+        l.add(new Access("hibernation", "Keep when unused", "stops Android pausing the app if nobody opens it for months",
+                DeviceFacts::hibernationExempt, "AutoRevoke|Hibernat|UnusedApp", false)
+                .path("Settings → Apps → Unused apps").nav("apps", "unused apps"));
         l.add(new Access("notifications", "Notifications", "the small “waiting for updates” notice", DeviceFacts::notificationsAllowed,
                 "AppNotification|NotificationSettings", false)
                 .intent(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
