@@ -71,8 +71,9 @@ LABEL org.opencontainers.image.title="TV Patcher" \
 ENV HOME=/data/home DATA_DIR=/data MORPHE_JAR=/opt/morphe/morphe.jar
 USER 65532:65532
 # The newest Morphe is taken unread, so fail the build, before anything is published, if its
-# `patch` lost an option the patcher passes (internal/morphe Options.Args).
-RUN help="$(java -jar /opt/morphe/morphe.jar patch --help)" && \
+# `patch` lost an option the patcher passes (internal/morphe Options.Args). `patch --help` prints the
+# usage on stderr and exits non-zero (it still wants an APK), so only the text is judged.
+RUN help="$(java -jar /opt/morphe/morphe.jar patch --help 2>&1 || true)"; \
     for flag in -p -r -o --keystore --striplibs --options-file -e -d; do \
       printf '%s\n' "$help" | grep -qE -- "(^| )${flag}([ ,=[]|\$)" || { echo "morphe patch no longer accepts ${flag}"; exit 1; }; \
     done
