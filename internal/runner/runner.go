@@ -629,7 +629,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 	} else {
 		r.step(gc, "Patching "+name)
 		patchErr = r.Deps.Patch(ctx, morphe.Options{Jar: r.Cfg.MorpheJar, MPP: mpp, Input: fetched.Path, Out: out2,
-			Keystore: r.Cfg.Keystore(), BytecodeMode: r.Cfg.BytecodeMode,
+			Keystore:    r.Cfg.Keystore(),
 			OptionsFile: ov.OptionsFile, Enable: ov.Enable, Disable: ov.Disable})
 		if patchErr == nil {
 			if id = contentID(pkg, out2); id != "" {

@@ -9,10 +9,23 @@ import (
 	"testing"
 )
 
+func TestExcerptKeepsBothEnds(t *testing.T) {
+	out := []byte("Unknown option: '--x'\n" + strings.Repeat("help\n", 1000) + "the end")
+	got := excerpt(out, 500, 1000)
+	for _, want := range []string{"Unknown option: '--x'", "[...]", "the end"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("excerpt lost %q", want)
+		}
+	}
+	if excerpt([]byte("short"), 500, 1000) != "short" {
+		t.Error("short output must be kept whole")
+	}
+}
+
 func TestArgsOmitMissingKeystore(t *testing.T) {
 	dir := t.TempDir()
 	o := Options{Jar: "m.jar", MPP: "p.mpp", Input: "in.apkm", Out: filepath.Join(dir, "o.apk"),
-		Keystore: filepath.Join(dir, "ks"), BytecodeMode: "STRIP_SAFE", StripLibs: []string{"armeabi-v7a"},
+		Keystore: filepath.Join(dir, "ks"), StripLibs: []string{"armeabi-v7a"},
 		Enable: []string{"A"}, Disable: []string{"B"}}
 	if strings.Contains(strings.Join(o.Args(), " "), "--keystore") {
 		t.Error("missing keystore file must not be passed (Morphe errors on it)")
@@ -20,7 +33,7 @@ func TestArgsOmitMissingKeystore(t *testing.T) {
 	_ = os.WriteFile(o.Keystore, []byte("k"), 0o600)
 	a := o.Args()
 	joined := strings.Join(a, " ")
-	for _, want := range []string{"--keystore " + o.Keystore, "--striplibs armeabi-v7a", "--bytecode-mode STRIP_SAFE", "-e A", "-d B"} {
+	for _, want := range []string{"--keystore " + o.Keystore, "--striplibs armeabi-v7a", "-e A", "-d B"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args missing %q: %s", want, joined)
 		}

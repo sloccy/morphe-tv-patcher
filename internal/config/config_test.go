@@ -14,7 +14,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Interval != 6*time.Hour || c.WebPort != 8093 || !c.DirectOK || c.FailuresBeforeAlert != 3 ||
-		c.BytecodeMode != "STRIP_SAFE" || c.DataDir != "/data" || c.AgentInterval != time.Hour || c.AgentAlertAfter != 26*time.Hour || c.AgentUpdateCooldown != 24*time.Hour {
+		c.DataDir != "/data" || c.AgentInterval != time.Hour || c.AgentAlertAfter != 26*time.Hour || c.AgentUpdateCooldown != 24*time.Hour {
 		t.Errorf("%+v", c)
 	}
 	if !strings.HasSuffix(c.Keystore(), "keystore/morphe.keystore") || !strings.HasSuffix(c.Cache(), "work/cache") {

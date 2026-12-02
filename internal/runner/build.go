@@ -42,7 +42,7 @@ func (r *Runner) buildKey(pkg, version, srcID, mpp, abiKey, input string, ov sto
 			_, _ = h.Write([]byte{0})
 		}
 	}
-	add("package", pkg, "version", version, "source", srcID, "abi", abiKey, "bytecode", r.Cfg.BytecodeMode)
+	add("package", pkg, "version", version, "source", srcID, "abi", abiKey)
 	add("input", fileID(input), "bundle", fileID(mpp), "keystore", fileID(r.Cfg.Keystore()))
 	// The patch selection decides what is applied, so it belongs here; the order it is given in
 	// does not. The options file counts by what is in it, not where it is.
@@ -100,7 +100,7 @@ func contentID(pkg, out string) string {
 
 // An install recorded before any of this existed has no ContentID, and there is no safe way to
 // work one out afterwards: the patched file it was made from is still in the output folder, but its
-// name says nothing about the patch options or the bytecode mode it was built with, so a dry run
+// name says nothing about the patch options it was built with, so a dry run
 // with changed settings may since have overwritten it with a build the TV never received. Such a
 // record simply does not match, the app is installed once as it always was, and from then on its
 // identity is known.

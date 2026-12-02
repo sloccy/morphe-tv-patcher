@@ -18,16 +18,15 @@ import (
 
 // Options describes one patch run.
 type Options struct {
-	Jar          string // morphe-desktop-*-all.jar
-	MPP          string // patches bundle
-	Input        string // .apkm / .xapk / .apk
-	Out          string // patched APK to write
-	Keystore     string // persistent keystore path (created on first success if absent)
-	BytecodeMode string // FULL | STRIP_SAFE | STRIP_FAST
-	StripLibs    []string
-	OptionsFile  string
-	Enable       []string
-	Disable      []string
+	Jar         string // morphe-desktop-*-all.jar
+	MPP         string // patches bundle
+	Input       string // .apkm / .xapk / .apk
+	Out         string // patched APK to write
+	Keystore    string // persistent keystore path (created on first success if absent)
+	StripLibs   []string
+	OptionsFile string
+	Enable      []string
+	Disable     []string
 }
 
 // ResultFile is the path of the JSON result written next to the output.
@@ -37,9 +36,6 @@ func (o Options) ResultFile() string { return strings.TrimSuffix(o.Out, ".apk") 
 // flag is only passed once we have a keystore of our own.
 func (o Options) Args() []string {
 	a := []string{"-jar", o.Jar, "patch", "-p", o.MPP, "-r", o.ResultFile(), "-o", o.Out}
-	if o.BytecodeMode != "" {
-		a = append(a, "--bytecode-mode", o.BytecodeMode)
-	}
 	if o.Keystore != "" {
 		if _, err := os.Stat(o.Keystore); err == nil {
 			a = append(a, "--keystore", o.Keystore)
@@ -78,7 +74,7 @@ func Patch(ctx context.Context, o Options) error {
 	}
 	out, err := runJava(ctx, o.Args()...)
 	if err != nil {
-		return fmt.Errorf("morphe: %w: %s", err, tail(out, 1500))
+		return fmt.Errorf("morphe: %w: %s", err, excerpt(out, 500, 1000))
 	}
 	if _, err := os.Stat(o.Out); err != nil {
 		return errors.New("morphe produced no output apk")
@@ -183,6 +179,15 @@ func ListVersions(ctx context.Context, jar, mpp, pkg string) []string {
 		return nil
 	}
 	return ParseListVersions(out)
+}
+
+// excerpt keeps both ends of long output: a usage error names the problem first and then prints
+// pages of help, while a crash says why at the end.
+func excerpt(b []byte, head, end int) string {
+	if len(b) <= head+end {
+		return string(b)
+	}
+	return string(b[:head]) + "\n[...]\n" + tail(b, end)
 }
 
 func tail(b []byte, n int) string {

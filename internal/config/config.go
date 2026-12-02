@@ -18,7 +18,6 @@ type Config struct {
 	// settings.json (edited from the page) and every source can be removed.
 	PatchesRepos        []string
 	Prerelease          bool
-	BytecodeMode        string
 	Interval            time.Duration
 	FlareSolverrURL     string
 	DirectOK            bool // false with APKMIRROR_DIRECT_DISABLED=true (tests the other routes)
@@ -94,7 +93,6 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		MorpheJar:                 def("MORPHE_JAR", "/opt/morphe/morphe.jar"),
 		PatchesRepos:              splitRepos(def("PATCHES_REPO", "ajstrick81/morphe-androidtv-patches")),
 		Prerelease:                flag("PATCHES_PRERELEASE"),
-		BytecodeMode:              def("BYTECODE_MODE", "STRIP_SAFE"),
 		FlareSolverrURL:           strings.TrimRight(def("FLARESOLVERR_URL", ""), "/"),
 		DirectOK:                  !flag("APKMIRROR_DIRECT_DISABLED"),
 		AllowUnverifiedSignature:  flag("ALLOW_UNVERIFIED_SIGNATURES"),

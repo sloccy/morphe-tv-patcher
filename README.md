@@ -284,10 +284,10 @@ build of every app that uses that extension. Those apps are reinstalled at the s
 message says so.
 
 **The same inputs are not patched twice.** What a build depends on — the app file, the patch bundle, the
-CPU list, `BYTECODE_MODE`, the keystore and the per-app `enable`/`disable`/`options_file` — is remembered
+CPU list, the keystore and the per-app `enable`/`disable`/`options_file` — is remembered
 together with the file it produced. A later run with the same inputs (a dry run, a TV that was unreachable
 last cycle, a newly added TV) reuses that file instead of spending minutes patching again; `--force`
-always rebuilds. Changing `BYTECODE_MODE` or an override now rebuilds, where before it changed nothing.
+always rebuilds. Changing an override now rebuilds, where before it changed nothing.
 
 **Nothing is stripped:** patched apps keep every native-library architecture (no `--striplibs`), because
 dropping one can leave an app that will not install or starts and closes. The files are larger.
@@ -322,7 +322,6 @@ wrong signature or a phone build alerts at once; a message follows when it recov
 | `TVAGENT_APK` | `/opt/tvagent/tvagent.apk` | the TV app the image carries, served at `/agent.apk` |
 | `PATCHES_REPO` / `PATCHES_PRERELEASE` | `ajstrick81/morphe-androidtv-patches` / `false` | seeds the patch sources on the first run only |
 | `PATCH_SOURCES_ALLOWED_OWNERS` | | limit repositories added from the page to these GitHub owners |
-| `BYTECODE_MODE` | `STRIP_SAFE` | Morphe `--bytecode-mode` |
 | `FETCH_FAILURES_BEFORE_ALERT` | `3` | |
 | `ALLOW_UNVERIFIED_SIGNATURES` | `false` | accept app files when `apksigner` is not installed |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | | notifications |

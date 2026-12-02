@@ -72,7 +72,7 @@ const (
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	cfg := config.Config{DataDir: dir, MorpheJar: "m.jar", BytecodeMode: "STRIP_SAFE", Interval: time.Hour, FailuresBeforeAlert: 3, DirectOK: true}
+	cfg := config.Config{DataDir: dir, MorpheJar: "m.jar", Interval: time.Hour, FailuresBeforeAlert: 3, DirectOK: true}
 	_ = cfg.Ensure()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
@@ -1065,9 +1065,7 @@ func TestIdenticalInputsAreNotPatchedTwice(t *testing.T) {
 	}
 }
 
-// TestChangedSettingsRebuild covers settings that decided the output but were not noticed before:
-// the bytecode mode and the per-app patch selection.
-func TestChangedSettingsRebuild(t *testing.T) {
+func TestIdenticalBuildIsReused(t *testing.T) {
 	rg := newRig(t)
 	rg.realAPKs()
 	rg.device(t, "A", "10.0.0.1", prime)
@@ -1077,13 +1075,6 @@ func TestChangedSettingsRebuild(t *testing.T) {
 	rg.r.Run(context.Background(), Options{})
 	if rg.patches != 0 {
 		t.Fatalf("the identical build should have been reused: %d patch runs", rg.patches)
-	}
-	rg.device(t, "C", "10.0.0.3", prime)
-	rg.r.Cfg.BytecodeMode = "FULL"
-	rg.patches = 0
-	rg.r.Run(context.Background(), Options{})
-	if rg.patches != 1 {
-		t.Errorf("a changed bytecode mode has to rebuild: %d patch runs", rg.patches)
 	}
 }
 
