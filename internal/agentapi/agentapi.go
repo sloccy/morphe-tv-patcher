@@ -35,6 +35,8 @@ type Server struct {
 	Interval time.Duration
 	// AlertAfter is how long an enrolled TV may stay silent before CheckSilence says so (0 = never).
 	AlertAfter time.Duration
+	// UpdateCooldown is the least time between two sets of updates on a TV (0 = none).
+	UpdateCooldown time.Duration
 	// TelegramToken and TelegramChat are handed to an agent when it is approved and in every manifest,
 	// so the TV can send its own messages (with its debug log) even when this server is down.
 	TelegramToken, TelegramChat string
@@ -365,7 +367,8 @@ type manifestPrep struct {
 func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, a store.Agent) {
 	out := manifestOut{ServerVersion: s.Version, Now: s.now().Format(time.RFC3339), DeviceID: a.DeviceID,
 		Name: s.deviceName(a.DeviceID), RunSeq: a.RunSeq, SendLog: a.SendLog,
-		Settings: map[string]any{"interval_minutes": int(s.Interval / time.Minute), "install_while_playing": false},
+		Settings: map[string]any{"interval_minutes": int(s.Interval / time.Minute), "install_while_playing": false,
+			"update_cooldown_minutes": int(s.UpdateCooldown / time.Minute)},
 		Telegram: map[string]string{"token": s.TelegramToken, "chat": s.TelegramChat},
 		Packages: []manifestPackage{}}
 	if info, err := s.agentFile(); err == nil {

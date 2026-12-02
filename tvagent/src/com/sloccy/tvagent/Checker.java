@@ -44,6 +44,7 @@ final class Checker {
     private final boolean runNow;
     private String only;         // when set, a check of this one package, installed even if it is already current
     private boolean forceOnly;
+    private String setId = ""; // which set of apps the server offers now: changes when any app's build does
     private final Installer.Launcher launcher;
     /** Starts the system's confirmation screen from the background and waits only briefly for it to be answered. */
     private final Installer.Launcher background = new Installer.Launcher() {
@@ -188,6 +189,7 @@ final class Checker {
             boolean skipPlaying = runNow || forced;
 
             JSONArray pk = m.optJSONArray("packages");
+            setId = setIdOf(pk);
             if (only != null) keepOthers(); // one app is being redone: the rest of the list stays as it was
             for (int i = 0; pk != null && i < pk.length(); i++) {
                 JSONObject e = pk.getJSONObject(i);
@@ -286,6 +288,48 @@ final class Checker {
         return m;
     }
 
+    private static String setIdOf(JSONArray pk) {
+        List<String> l = new ArrayList<>();
+        for (int i = 0; pk != null && i < pk.length(); i++) {
+            JSONObject e = pk.optJSONObject(i);
+            if (e != null) l.add(e.optString("package") + ":" + e.optString("content_id"));
+        }
+        java.util.Collections.sort(l);
+        return Integer.toHexString(String.join("|", l).hashCode());
+    }
+
+    /**
+     * Updates come in sets (what the server offers at one moment). A new set is taken at most once per cooldown, so a source
+     * that releases often does not keep restarting the apps, and Android's own background updates are left alone in between.
+     * Returns why this update must wait, or null to go on. A person's request, a missing app and the one-time adoption never wait.
+     */
+    private String coolingDown(boolean bypass) {
+        long now = System.currentTimeMillis();
+        if (setId.isEmpty() || setId.equals(prefs.get("applying_set"))) return null; // the set already under way
+        long wait = prefs.cooldownMinutes() * 60_000L - (now - prefs.getLong("applying_set_at", 0));
+        if (!bypass && wait > 0) {
+            return "next update after " + new SimpleDateFormat("EEE HH:mm", Locale.US).format(new Date(now + wait));
+        }
+        prefs.put("applying_set", setId);
+        prefs.putLong("applying_set_at", now);
+        return null;
+    }
+
+    /** Whether Android should let this update through without a screen, and if not, why: so a dialog that appears explains itself in the log. */
+    private void logSilent(String ip, PackageInfo arc) {
+        try {
+            String by = pm.getInstallSourceInfo(ip).getInstallingPackageName();
+            int sdk = android.os.Build.VERSION.SDK_INT;
+            int need = sdk >= 36 ? 34 : sdk >= 35 ? 33 : sdk >= 34 ? 31 : sdk >= 33 ? 30 : 29;
+            int target = arc.applicationInfo == null ? 0 : arc.applicationInfo.targetSdkVersion;
+            boolean self = ctx.getPackageName().equals(by);
+            log.line("    silent update expected: " + (self && target >= need) + " (installed by " + by + ", app targets " + target
+                    + ", this Android needs " + need + " or more)");
+        } catch (Exception e) {
+            log.line("    could not work out whether the update is silent: " + e);
+        }
+    }
+
     /** Starts this check's lists from what the last full check found for every app but the one being redone. */
     private void keepOthers() {
         try {
@@ -326,6 +370,7 @@ final class Checker {
         if (s != null) {
             prefs.putInt("interval_server", s.optInt("interval_minutes", 0));
             prefs.putInt("playing_server", s.optBoolean("install_while_playing") ? 1 : 0);
+            if (s.has("update_cooldown_minutes")) prefs.putInt("cooldown_server", Math.max(0, s.optInt("update_cooldown_minutes")));
         }
         JSONObject t = m.optJSONObject("telegram");
         if (t != null) {
@@ -467,6 +512,14 @@ final class Checker {
         }
         if (forcedAgain) log.line("    the server asked for it to be installed again (force " + forceSeq + ")");
 
+        if (have != null && !adopt && !pkg.equals(SELF)) {
+            String cool = coolingDown(skipPlaying || forcedAgain);
+            if (cool != null) {
+                log.line("    " + cool + ": " + name + " keeps what it has until then (Check now, or Run now on the page, updates it anyway)");
+                item(pkg, name, "deferred", cool, have.versionName, version);
+                return;
+            }
+        }
         if (!skipPlaying) {
             String busy = inUse(ip, pkg);
             if (busy != null) {
@@ -490,6 +543,7 @@ final class Checker {
             apk.delete();
             throw new Exception("the downloaded file is not " + ip + " (it says " + (arc == null ? "nothing readable" : arc.packageName) + ")");
         }
+        if (have != null) logSilent(ip, arc);
         boolean blocked = false;
         String blockedWhy = "";
         if (have != null && !have.signer.isEmpty()) {
@@ -612,7 +666,10 @@ final class Checker {
         apk.delete();
         String from = before == null ? "new" : before.versionName;
         item(pkg, name, "installed", "installed " + version + " (was " + from + ")", version, version);
-        installed.add(name + " " + (before == null || before.versionName.isEmpty() ? "" : before.versionName + " → ") + version);
+        String line = name + " " + (before == null || before.versionName.isEmpty() ? "" : before.versionName + " → ") + version;
+        installed.add(line);
+        String b = prefs.get("batch_installed");
+        prefs.put("batch_installed", b.isEmpty() ? line : b + "\n" + line); // kept until the whole set is in, then said once
     }
 
     private void addPending(String pkg, String ip, String name, String kind, String why) throws Exception {
@@ -759,92 +816,36 @@ final class Checker {
         return n.isEmpty() ? DeviceFacts.name(ctx) : n;
     }
 
-    /** What to say once a check is over: problems with the log attached, recoveries, and what was installed. */
+    /**
+     * What to say once a check is over: one message when a whole set of updates is in, and nothing else. Problems, apps waiting
+     * for a confirmation and recoveries are never sent on their own (they are in the log, on the TV and on the server's page);
+     * a debug log is sent only when someone asks for it.
+     */
     private void notifyOutcome() {
-        if (!tg.ready()) {
-            if (!problems.isEmpty()) log.line("Telegram is not set up on this TV: the problems above are not sent anywhere");
-            return;
-        }
-        String alerted = prefs.get("alert_keys");
-        List<String> now = new ArrayList<>();
-        for (Problem p : problems) {
-            now.add(p.key);
-            // One message per problem, whatever its wording does from one check to the next, until it clears and comes back.
-            String sig = Integer.toHexString(p.summary.hashCode());
-            if (!prefs.get("alert_" + p.key).isEmpty()) {
-                log.line("already told you about this, not again until it clears: " + p.summary);
-                continue;
-            }
-            String text = tvName() + ": " + p.summary;
-            String err = p.withLog
-                    ? tg.document("tvagent-" + safe(tvName()) + "-" + stamp() + ".txt", log.currentText(), text)
-                    : tg.message(text);
-            if (err != null) {
-                log.line("could not send the alert: " + err);
-                if (p.withLog) queue(text);
-            } else {
-                prefs.put("alert_" + p.key, sig + "|" + System.currentTimeMillis());
+        for (Problem p : problems) log.line("not sent to Telegram (only a finished set of updates is): " + p.summary);
+        String batch = prefs.get("batch_installed");
+        if (batch.isEmpty()) return;
+        for (int i = 0; i < items.length(); i++) {
+            String st = items.optJSONObject(i) == null ? "" : items.optJSONObject(i).optString("state");
+            if (st.equals("deferred") || st.equals("pending")) {
+                log.line("some apps of this set are still waiting: the message about the updates is held until they are in");
+                return;
             }
         }
-        StringBuilder keep = new StringBuilder();
-        for (String k : alerted.isEmpty() ? new String[0] : alerted.split(",")) {
-            if (now.contains(k)) continue;
-            prefs.remove("alert_" + k);
-            String err = tg.message(tvName() + ": ✓ " + recovered(k));
-            if (err != null) log.line("could not send the all-clear: " + err);
-        }
-        for (String k : now) {
-            if (keep.length() > 0) keep.append(',');
-            keep.append(k);
-        }
-        prefs.put("alert_keys", keep.toString());
-        if (!installed.isEmpty() && prefs.notifySuccess()) {
-            String err = tg.message(tvName() + ": installed " + String.join(", ", installed));
-            if (err != null) log.line("could not send the success message: " + err);
-        }
-    }
-
-    private static String recovered(String key) {
-        if (key.equals("server")) return "the server is reachable again";
-        if (key.equals("puppet")) return "the accessibility service is on again";
-        if (key.startsWith("pending:")) return key.substring(8) + " no longer needs a confirmation";
-        if (key.startsWith("app:")) return key.substring(4) + " is fine again";
-        return key + " is fine again";
+        prefs.remove("batch_installed");
+        if (!prefs.notifySuccess() || !tg.ready()) return;
+        String err = tg.message(tvName() + ": updated " + batch.replace("\n", ", "));
+        if (err != null) log.line("could not send the message about the updates: " + err);
     }
 
     private static String safe(String s) { return s.replaceAll("[^A-Za-z0-9._-]", "_"); }
 
-    // ---- a log that could not be sent is kept for the next check ----
-
-    private void queue(String caption) {
-        try {
-            File f = new File(ctx.getFilesDir(), "outbox.txt");
-            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
-                o.write(log.currentText().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-            prefs.put("outbox_caption", caption);
-            log.line("the log is kept and will be sent at the next check that has a network");
-        } catch (Exception e) {
-            log.error("could not keep the log for later", e);
-        }
-    }
+    // ---- an earlier version kept a log that could not be sent; nothing is sent by itself now ----
 
     private void flushOutbox() {
         File f = new File(ctx.getFilesDir(), "outbox.txt");
-        if (!f.exists() || !tg.ready()) return;
-        try {
-            byte[] b = new byte[(int) Math.min(f.length(), 1024 * 1024)];
-            try (InputStream in = new FileInputStream(f)) { //noinspection ResultOfMethodCallIgnored
-                in.read(b);
-            }
-            String err = tg.document("tvagent-" + safe(tvName()) + "-late.txt", new String(b, java.nio.charset.StandardCharsets.UTF_8),
-                    "(sent late) " + prefs.get("outbox_caption"));
-            if (err == null) //noinspection ResultOfMethodCallIgnored
-                f.delete();
-            else log.line("the kept log still could not be sent: " + err);
-        } catch (Exception e) {
-            log.error("sending the kept log", e);
-        }
+        //noinspection ResultOfMethodCallIgnored
+        if (f.exists()) f.delete();
     }
 
     private boolean sendRequestedLog() {

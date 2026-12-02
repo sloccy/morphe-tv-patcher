@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- install and update other apps (the person grants this once in Settings) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- without this Android asks on the TV before every update, even of an app this app installed. With it (a normal permission,
+         granted at install) an update of such an app is silent: no screen, so it works with the TV switched off -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- uninstall an app for a downgrade or a changed signing key (always asks on the TV) -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- see which of the apps it manages are installed: their names are not known in advance -->

@@ -180,7 +180,7 @@ func cmdRun() error {
 	defer stop()
 
 	agent := &agentapi.Server{Store: a.st, Version: version, AgentAPK: a.cfg.AgentAPK, Interval: a.cfg.AgentInterval,
-		AlertAfter: a.cfg.AgentAlertAfter, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat, Notify: a.tg.Send}
+		AlertAfter: a.cfg.AgentAlertAfter, UpdateCooldown: a.cfg.AgentUpdateCooldown, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat, Notify: a.tg.Send}
 	srv := &http.Server{
 		Addr: fmt.Sprintf("%s:%d", a.cfg.WebBind, a.cfg.WebPort),
 		Handler: (&web.Server{Store: a.st, Backend: a.runner, Notifier: a.tg, Log: a.ring, Version: version, Agent: agent.Handler(),

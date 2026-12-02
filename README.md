@@ -68,7 +68,7 @@ unreliable on TVs that sleep and has been removed. ADB is only ever something yo
 
 An existing device keeps its apps: the TV app is matched to it by address or name, and
 the first update of each app needs one confirmation from Android (it only updates silently what the
-app installed itself). There is no button for that: TV Patcher starts Android's own screen itself, and with
+app installed itself; TV Patcher reinstalls each app once so that it is). There is no button for that: TV Patcher starts Android's own screen itself, and with
 **Operate the TV for you** on, presses it.
 
 **What happens after that.** Every hour (set `AGENT_INTERVAL`, or change it on the TV) the app asks the
@@ -94,17 +94,18 @@ on an app). Updates Android allows silently never show anything; only the app in
 first install. TV Patcher starts it by itself (from the background when it has **Display over other apps**, or
 whenever the app is open or the TV is turned on) and, with **Operate the TV for you** on, presses it. An app
 that has to be removed first (the older build is installed, or it was signed with another key: the usual case
-for an app installed by Morphe Manager) is removed this way, which logs you out of it, and a Telegram message
-says so; `allow_uninstall: false` still keeps an app from ever being removed.
+for an app installed by Morphe Manager) is removed this way, which logs you out of it; `allow_uninstall: false` still keeps an app from ever being removed.
 
-**Telegram comes from the TV.** The server gives each TV the bot token and chat id when you approve it,
-so messages arrive even when the server is down. A check that fails (server unreachable three checks in
-a row, a download that does not match its checksum, an install Android refuses, a crash) sends its
-**complete debug log** as a file with a one-line summary: the TV's model, Android version, network,
-free space, battery and standby state, every request with its status, the identity of what is installed
-versus wanted, and Android's own answer to each install. The same problem is sent once, never again
-while it lasts, and a message says when it clears. If Telegram cannot be reached the log is kept and sent at the
-next check. **Ask for log** on a TV's card (or **Send the debug log** under Logs on the TV) sends one on
+**Updates arrive at most once a day.** A TV takes a new set of updates at most once per `AGENT_UPDATE_COOLDOWN`
+(default 24 h), so a source that releases often does not keep restarting the apps. In between, the apps wait as
+"next update after ..." on the TV and the page. **Run now** and **Check now** ignore the wait, and an app that is not
+installed yet never waits.
+
+**Telegram comes from the TV, and says one thing.** The server gives each TV the bot token and chat id when you approve it.
+When a whole set of updates is installed the TV sends **one** message listing it. Nothing else is sent by itself:
+not a confirmation that is waiting, not each app, not a failure (problems are on the TV's Status screen, in the log and on the
+page). The debug log, with the TV's model, Android version, network, free space, every request and Android's own answer to each
+install, is sent when you ask for it. **Ask for log** on a TV's card (or **Send the debug log** under Logs on the TV) sends one on
 demand; **View log** shows the last one on this page. The bot token is stored on the TV in the app's
 private storage; use a bot made for this if that matters to you.
 
@@ -152,14 +153,16 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   service listens only for which app comes to the front (no content changes, no view contents); it listens closely only while an
   install it started or a grant run is under way, and goes quiet ten seconds after. An installed app's identity is read once
   and remembered until its file changes.
-- **If the accessibility service gets switched off,** the next check sends one Telegram message (and an all-clear when it is on again),
+- **If the accessibility service gets switched off,** the next check switches it back on if it can (see `WRITE_SECURE_SETTINGS` below), else shows it on the TV's Status screen,
   but only for a TV where it had been on. A force-stop also cancels the app's scheduled checks, so the app cannot say so itself; the
   server's "has not checked in" message (`AGENT_ALERT_AFTER`) covers that.
 - **Updates keep the accessibility service on;** force-stopping the app turns it off.
 - **Installer of record.** Apps installed over ADB have none, so Android asks before updating them. Reinstalling each once from
-  TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that Android allows silent updates, but not
-  within a few days of an app's last update, so an update soon after another still shows Android's dialog (which the
-  puppeteer presses).
+  TV Patcher ("adopt", done by the puppeteer) makes TV Patcher their installer; after that updates are silent (no screen at all, so they also work with the TV off).
+  Android needs all of: TV Patcher is the app's installer, the app targets a recent enough API, and TV Patcher declares
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (app 24 and later; earlier versions did not, so Android asked every time).
+  Android's own limit between two silent updates of one app is 30 seconds. The debug log says, for every update, whether
+  Android is expected to take it silently and why not.
 - **An optional one-time ADB setup per TV** (nothing in normal operation needs it, and the server never runs ADB: run these from your own
   machine, with Wireless debugging on; `adb connect <tv-ip>:<port>` and accept the prompt on the TV, ticking "Always allow"). Each line is
   independent and survives reboots and in-place updates of the app:
@@ -314,6 +317,7 @@ wrong signature or a phone build alerts at once; a message follows when it recov
 | `APKMIRROR_MIN_INTERVAL` | `4s` | minimum gap between APKMirror requests |
 | `APKMIRROR_COOLDOWN` | `5m` | first pause after APKMirror pushes back (doubles, up to 1h) |
 | `AGENT_INTERVAL` | `1h` | how often the TV app asks the server for work (min 15m; the TV can override it) |
+| `AGENT_UPDATE_COOLDOWN` | `24h` | a TV takes a new set of app updates at most this often, so a source that releases daily does not keep restarting its apps (`0` = none; Run now and Check now ignore it) |
 | `AGENT_ALERT_AFTER` | `26h` | a TV running the app that has not checked in for this long gets a message (`0` = never) |
 | `TVAGENT_APK` | `/opt/tvagent/tvagent.apk` | the TV app the image carries, served at `/agent.apk` |
 | `PATCHES_REPO` / `PATCHES_PRERELEASE` | `ajstrick81/morphe-androidtv-patches` / `false` | seeds the patch sources on the first run only |

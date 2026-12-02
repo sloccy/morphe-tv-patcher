@@ -48,6 +48,9 @@ type Config struct {
 	// AgentAlertAfter is how long an enrolled TV may go without checking in before a message says so
 	// (0 = never). A TV that is switched off looks the same, hence the long default.
 	AgentAlertAfter time.Duration
+	// AgentUpdateCooldown is the least time between two sets of updates on one TV (0 = none), so a source
+	// that releases often does not keep restarting the apps. Run now / Check now ignore it.
+	AgentUpdateCooldown time.Duration
 
 	TelegramToken string
 	TelegramChat  string
@@ -109,6 +112,9 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 	if c.AgentAlertAfter, err = time.ParseDuration(def("AGENT_ALERT_AFTER", "26h")); err != nil || c.AgentAlertAfter < 0 {
 		return c, fmt.Errorf("AGENT_ALERT_AFTER must be 0 (never) or a duration (e.g. 26h): %q", getenv("AGENT_ALERT_AFTER"))
+	}
+	if c.AgentUpdateCooldown, err = time.ParseDuration(def("AGENT_UPDATE_COOLDOWN", "24h")); err != nil || c.AgentUpdateCooldown < 0 {
+		return c, fmt.Errorf("AGENT_UPDATE_COOLDOWN must be 0 (none) or a duration (e.g. 24h): %q", getenv("AGENT_UPDATE_COOLDOWN"))
 	}
 	if c.Interval, err = time.ParseDuration(def("INTERVAL", "6h")); err != nil || c.Interval < time.Minute {
 		return c, fmt.Errorf("INTERVAL must be a duration of at least 1m (e.g. 6h): %q", getenv("INTERVAL"))

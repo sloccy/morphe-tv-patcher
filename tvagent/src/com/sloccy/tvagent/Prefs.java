@@ -49,6 +49,12 @@ final class Prefs {
         return getInt("playing_server", 0) == 1;
     }
 
+    /** Least minutes between two sets of updates: the server's, else a day. 0 = no waiting. */
+    int cooldownMinutes() {
+        int s = getInt("cooldown_server", -1);
+        return s < 0 ? 1440 : s;
+    }
+
     boolean telegramOn() { return getInt("telegram_off", 0) == 0; }
     boolean notifySuccess() { return getInt("notify_success_off", 0) == 0; }
 

@@ -14,7 +14,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Interval != 6*time.Hour || c.WebPort != 8093 || !c.DirectOK || c.FailuresBeforeAlert != 3 ||
-		c.BytecodeMode != "STRIP_SAFE" || c.DataDir != "/data" || c.AgentInterval != time.Hour || c.AgentAlertAfter != 26*time.Hour {
+		c.BytecodeMode != "STRIP_SAFE" || c.DataDir != "/data" || c.AgentInterval != time.Hour || c.AgentAlertAfter != 26*time.Hour || c.AgentUpdateCooldown != 24*time.Hour {
 		t.Errorf("%+v", c)
 	}
 	if !strings.HasSuffix(c.Keystore(), "keystore/morphe.keystore") || !strings.HasSuffix(c.Cache(), "work/cache") {
@@ -24,11 +24,11 @@ func TestDefaults(t *testing.T) {
 
 func TestOverridesAndValidation(t *testing.T) {
 	c, err := FromEnv(env(map[string]string{"INTERVAL": "90m", "WEB_PORT": "9000",
-		"APKMIRROR_DIRECT_DISABLED": "1", "FLARESOLVERR_URL": "http://127.0.0.1:8191/", "AGENT_INTERVAL": "30m", "AGENT_ALERT_AFTER": "0"}))
+		"APKMIRROR_DIRECT_DISABLED": "1", "FLARESOLVERR_URL": "http://127.0.0.1:8191/", "AGENT_INTERVAL": "30m", "AGENT_ALERT_AFTER": "0", "AGENT_UPDATE_COOLDOWN": "0"}))
 	if err != nil || c.AgentInterval != 30*time.Minute || c.AgentAlertAfter != 0 || c.Interval != 90*time.Minute || c.WebPort != 9000 || c.DirectOK || c.FlareSolverrURL != "http://127.0.0.1:8191" {
 		t.Errorf("%+v %v", c, err)
 	}
-	for _, bad := range []map[string]string{{"INTERVAL": "soon"}, {"INTERVAL": "10s"}, {"WEB_PORT": "0"}, {"WEB_PORT": "x"}, {"FETCH_FAILURES_BEFORE_ALERT": "0"}, {"AGENT_INTERVAL": "5m"}, {"AGENT_INTERVAL": "soon"}, {"AGENT_ALERT_AFTER": "-1h"}} {
+	for _, bad := range []map[string]string{{"INTERVAL": "soon"}, {"INTERVAL": "10s"}, {"WEB_PORT": "0"}, {"WEB_PORT": "x"}, {"FETCH_FAILURES_BEFORE_ALERT": "0"}, {"AGENT_INTERVAL": "5m"}, {"AGENT_INTERVAL": "soon"}, {"AGENT_ALERT_AFTER": "-1h"}, {"AGENT_UPDATE_COOLDOWN": "-1h"}} {
 		if _, err := FromEnv(env(bad)); err == nil {
 			t.Errorf("%v should be rejected", bad)
 		}

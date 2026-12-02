@@ -934,7 +934,7 @@ public final class MainActivity extends Activity {
         space(14);
         page.addView(Ui.sectionTitle(this, "Telegram"));
         row(() -> "Messages:  " + (prefs.telegramOn() ? "on" : "off"), () -> prefs.putInt("telegram_off", prefs.telegramOn() ? 1 : 0));
-        row(() -> "Say when an app was installed:  " + (prefs.notifySuccess() ? "yes" : "no (problems only)"),
+        row(() -> "Say when an app was installed:  " + (prefs.notifySuccess() ? "yes, once per set of updates" : "no"),
                 () -> prefs.putInt("notify_success_off", prefs.notifySuccess() ? 1 : 0));
         row(() -> {
             String tok = prefs.telegramToken();
