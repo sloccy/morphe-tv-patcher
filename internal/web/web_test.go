@@ -958,3 +958,26 @@ func TestThePairingModeCanBeChangedFromThePage(t *testing.T) {
 		t.Fatalf("a cross-origin change got %d", code)
 	}
 }
+
+func TestInternetPairingRequestsAreMarkedAndDismissedTogether(t *testing.T) {
+	srv, s, _ := setup(t)
+	now := time.Now()
+	if _, _, err := s.Store.NewEnrollment("lan tv", "", "192.168.1.9", nil, 34, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Store.NewRemoteEnrollment("stranger", "", "internet", nil, 34, now); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do(t, srv, "GET", "/api/state", "", nil); code != http.StatusOK || !strings.Contains(body, `"remote":true`) {
+		t.Fatalf("state: %d %s", code, body)
+	}
+	if code, _ := do(t, srv, "DELETE", "/api/enrollments", "", nil); code != http.StatusBadRequest {
+		t.Fatalf("without ?remote=1: %d", code)
+	}
+	if code, body := do(t, srv, "DELETE", "/api/enrollments?remote=1", "", nil); code != http.StatusOK {
+		t.Fatalf("dismiss all: %d %s", code, body)
+	}
+	if left := s.Store.Enrollments(now); len(left) != 1 || left[0].Name != "lan tv" {
+		t.Fatalf("%+v", left)
+	}
+}

@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/notify/test", s.notifyTest)
 	mux.HandleFunc("POST /api/enrollments/{id}/approve", s.approveEnrollment)
 	mux.HandleFunc("DELETE /api/enrollments/{id}", s.dismissEnrollment)
+	mux.HandleFunc("DELETE /api/enrollments", s.dismissRemoteEnrollments)
 	mux.HandleFunc("PUT /api/pairing", s.setPairing)
 	mux.HandleFunc("DELETE /api/devices/{id}/agent", s.revokeAgent)
 	mux.HandleFunc("POST /api/devices/{id}/agent/sendlog", s.agentSendLog)
@@ -911,6 +912,16 @@ func (s *Server) dismissEnrollment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// dismissRemoteEnrollments clears every waiting pairing that came in on the public listener.
+func (s *Server) dismissRemoteEnrollments(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("remote") != "1" {
+		fail(w, http.StatusBadRequest, "say which pairings: ?remote=1")
+		return
+	}
+	s.Store.DismissRemoteEnrollments()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -393,14 +393,26 @@ async function doUnpairApp(dev) {
 
 // TVs that opened TV Patcher and are showing a code, waiting for someone to type it here.
 function waitingSection() {
-  const list = server.enrollments || [];
-  if (!list.length) return null;
+  const all = server.enrollments || [];
+  if (!all.length) return null;
+  const local = all.filter(e => !e.remote), remote = all.filter(e => e.remote);
   return h("section", { class: "card sec" },
-    h("strong", {}, "Waiting TVs"),
-    h("div", { class: "sub" }, "Type the six-digit code the TV is showing, then choose which device it is."),
-    list.map(e => {
-      const code = "ec-" + e.id, dev = "ed-" + e.id;
-      return h("div", { class: "row gap-top" },
+    local.length ? [
+      h("strong", {}, "Waiting TVs"),
+      h("div", { class: "sub" }, "Type the six-digit code the TV is showing, then choose which device it is."),
+      local.map(enrollmentRow),
+    ] : null,
+    remote.length ? det("remote-enrollments", false, false, local.length ? { class: "sub-details" } : {},
+      "Internet pairing requests (" + remote.length + ")",
+      h("div", { class: "sub" }, "These came in on the public port, so anyone who knows its address could have sent them. Only approve one if the TV in front of you, or your relative's, is showing the code."),
+      remote.map(enrollmentRow),
+      h("div", { class: "row gap-top" },
+        h("button", { id: "dismiss-remote", disabled: busy.has("dismiss-remote"), onclick: doDismissRemote }, "Dismiss all"))) : null,
+    msgLine("waiting"));
+}
+function enrollmentRow(e) {
+  const code = "ec-" + e.id, dev = "ed-" + e.id;
+  return h("div", { class: "row gap-top" },
         h("span", {}, h("strong", {}, e.name || "A TV"), " ", h("span", { class: "sub" }, (e.model ? e.model + " · " : "") + e.host)),
         textField(code, "Code from the TV", "6-digit code", { inputmode: "numeric", style: "width:120px",
           oninput: ev => { ev.target.value = ev.target.value.replace(/\D/g, "").slice(0, 6); fields[code] = ev.target.value; } }),
@@ -410,8 +422,9 @@ function waitingSection() {
         h("button", { class: "primary", id: "approve-" + e.id, disabled: busy.has("approve-" + e.id), onclick: () => doApprove(e) }, "Approve"),
         h("button", { id: "dismiss-" + e.id, disabled: busy.has("dismiss-" + e.id), title: "Forget this request. The TV can ask again.", onclick: () => doDismiss(e) }, "Dismiss"),
         h("span", { class: "sub" }, "expires " + when(new Date(new Date(e.created_at).getTime() + (server.enroll_ttl_minutes || 15) * 60000).toISOString())));
-    }),
-    msgLine("waiting"));
+}
+async function doDismissRemote() {
+  await act({ key: "dismiss-remote", scope: "waiting", run: () => api("DELETE", "/api/enrollments?remote=1"), ok: "Dismissed." });
 }
 async function doPairingMode(auto) {
   await act({ key: "pairing", scope: "pairing", run: () => api("PUT", "/api/pairing", { auto }),
@@ -485,7 +498,7 @@ function deviceCard(dev) {
   return h("section", { class: "card", id: "dev-" + dev.id },
     h("div", { class: "row tight" },
       h("strong", {}, h("span", { class: "dot " + (last.length ? (offline ? "bad" : "ok") : "") }), dev.name),
-      h("span", { class: "sub" }, dev.host), pairChip),
+      h("span", { class: "sub" }, dev.host || "paired over the internet"), pairChip),
     step ? h("div", { class: "stepline", role: "status" }, step + "…") : null,
     agentLine(dev) || h("div", { class: "reachline bad" }, "TV Patcher is not on this TV yet. In the TV's web browser open tv.sloccy.com/d (or http://" + location.host + "/d), install it and open it; it pairs with this entry."),
     h("div", { class: "row gap-top" },

@@ -16,10 +16,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -196,6 +198,23 @@ func cmdRun() error {
 			stop()
 		}
 	}()
+	var public *http.Server
+	if a.cfg.PublicPort > 0 {
+		public = &http.Server{
+			Addr:              net.JoinHostPort(a.cfg.PublicBind, strconv.Itoa(a.cfg.PublicPort)),
+			Handler:           agent.PublicHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       2 * time.Minute,
+			WriteTimeout:      2 * time.Minute,
+		}
+		go func() {
+			slog.Info("TV app endpoints listening for a proxy or tunnel", "addr", public.Addr)
+			if err := public.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("public listener stopped", "err", err)
+				stop()
+			}
+		}()
+	}
 	if err := agentapi.Advertise(ctx, a.cfg.WebPort); err != nil {
 		slog.Warn("TVs cannot find this server on their own; the app will ask for its address", "err", err)
 	}
@@ -215,6 +234,9 @@ func cmdRun() error {
 	a.runner.Loop(ctx)
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if public != nil {
+		return errors.Join(srv.Shutdown(shutdown), public.Shutdown(shutdown))
+	}
 	return srv.Shutdown(shutdown)
 }
 

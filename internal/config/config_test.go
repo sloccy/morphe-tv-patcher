@@ -28,7 +28,7 @@ func TestOverridesAndValidation(t *testing.T) {
 	if err != nil || c.AgentInterval != 30*time.Minute || c.AgentAlertAfter != 0 || c.Interval != 90*time.Minute || c.WebPort != 9000 || c.DirectOK || c.FlareSolverrURL != "http://127.0.0.1:8191" {
 		t.Errorf("%+v %v", c, err)
 	}
-	for _, bad := range []map[string]string{{"INTERVAL": "soon"}, {"INTERVAL": "10s"}, {"WEB_PORT": "0"}, {"WEB_PORT": "x"}, {"FETCH_FAILURES_BEFORE_ALERT": "0"}, {"AGENT_INTERVAL": "5m"}, {"AGENT_INTERVAL": "soon"}, {"AGENT_ALERT_AFTER": "-1h"}, {"AGENT_UPDATE_COOLDOWN": "-1h"}} {
+	for _, bad := range []map[string]string{{"INTERVAL": "soon"}, {"INTERVAL": "10s"}, {"WEB_PORT": "0"}, {"WEB_PORT": "x"}, {"FETCH_FAILURES_BEFORE_ALERT": "0"}, {"AGENT_INTERVAL": "5m"}, {"AGENT_INTERVAL": "soon"}, {"AGENT_ALERT_AFTER": "-1h"}, {"AGENT_UPDATE_COOLDOWN": "-1h"}, {"PUBLIC_PORT": "x"}, {"PUBLIC_PORT": "-1"}, {"PUBLIC_PORT": "8093"}} {
 		if _, err := FromEnv(env(bad)); err == nil {
 			t.Errorf("%v should be rejected", bad)
 		}

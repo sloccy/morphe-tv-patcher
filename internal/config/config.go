@@ -32,6 +32,10 @@ type Config struct {
 
 	WebBind string
 	WebPort int
+	// PublicBind and PublicPort are a second listener with only the TV app's endpoints, for people who
+	// put a reverse proxy or tunnel in front of it. Port 0 (the default) means no such listener.
+	PublicBind string
+	PublicPort int
 	// AllowedHostSuffixes lists extra Host header endings the web UI answers to (e.g. ".sloccy.com"),
 	// besides IP addresses and localhost. This stops DNS-rebinding from other web pages.
 	AllowedHostSuffixes []string
@@ -97,6 +101,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		DirectOK:                  !flag("APKMIRROR_DIRECT_DISABLED"),
 		AllowUnverifiedSignature:  flag("ALLOW_UNVERIFIED_SIGNATURES"),
 		WebBind:                   def("WEB_BIND", "0.0.0.0"),
+		PublicBind:                def("PUBLIC_BIND", "127.0.0.1"),
 		AllowedHostSuffixes:       splitList(def("ALLOWED_HOST_SUFFIXES", "")),
 		PatchSourcesAllowedOwners: splitList(def("PATCH_SOURCES_ALLOWED_OWNERS", "")),
 		TelegramToken:             def("TELEGRAM_BOT_TOKEN", ""),
@@ -125,6 +130,9 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 	if c.WebPort, err = strconv.Atoi(def("WEB_PORT", "8093")); err != nil || c.WebPort < 1 || c.WebPort > 65535 {
 		return c, fmt.Errorf("WEB_PORT must be a port number: %q", getenv("WEB_PORT"))
+	}
+	if c.PublicPort, err = strconv.Atoi(def("PUBLIC_PORT", "0")); err != nil || c.PublicPort < 0 || c.PublicPort > 65535 || c.PublicPort == c.WebPort {
+		return c, fmt.Errorf("PUBLIC_PORT must be 0 (off) or a port number other than WEB_PORT: %q", getenv("PUBLIC_PORT"))
 	}
 	if c.FailuresBeforeAlert, err = strconv.Atoi(def("FETCH_FAILURES_BEFORE_ALERT", "3")); err != nil || c.FailuresBeforeAlert < 1 {
 		return c, fmt.Errorf("FETCH_FAILURES_BEFORE_ALERT must be 1 or more: %q", getenv("FETCH_FAILURES_BEFORE_ALERT"))

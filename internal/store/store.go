@@ -209,6 +209,7 @@ type Store struct {
 	// person to type the code they show (kept in memory only: a restart just starts the pairing again).
 	agents      agentFile
 	enrollments map[string]*Enrollment
+	remoteAsked []time.Time // when the public listener last took pairing requests
 	preparing   map[string]Prep
 	autoPaired  []time.Time // when TVs were last approved by themselves, for the hourly cap
 	kicks       map[string]int
@@ -366,7 +367,8 @@ func (s *Store) addDeviceLocked(name, host string) (Device, error) {
 	if name == "" || len(name) > 60 {
 		return Device{}, errors.New("name must be 1-60 characters")
 	}
-	if !ValidHost(host) {
+	// no host at all is a TV paired over the internet
+	if host != "" && !ValidHost(host) {
 		return Device{}, fmt.Errorf("cannot add a device at %q: pick an existing device to link this TV to instead", host)
 	}
 	base := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
@@ -378,7 +380,7 @@ func (s *Store) addDeviceLocked(name, host string) (Device, error) {
 		id = fmt.Sprintf("%s-%d", base, n)
 	}
 	for _, d := range s.settings.Devices {
-		if d.Host == host {
+		if host != "" && d.Host == host {
 			return Device{}, fmt.Errorf("%s is already added as %q", host, d.Name)
 		}
 	}

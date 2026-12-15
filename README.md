@@ -40,7 +40,8 @@ Open `http://<host>:8093`, then install the TV app on each TV (next section); th
 the button do.
 
 **No login.** Like your other LAN tools, the page is meant for the LAN/Tailscale only: anyone who can
-reach it can approve TVs and trigger installs. Do not expose it publicly. Requests from other web
+reach it can approve TVs and trigger installs. Do not expose it publicly. (For TVs elsewhere, see
+[TVs outside your network](#tvs-outside-your-network-optional).) Requests from other web
 pages are refused (JSON-only, matching `Origin`, and a `Host` allow-list: set
 `ALLOWED_HOST_SUFFIXES=.example.com` if you reach it by a name).
 
@@ -191,6 +192,42 @@ the assumption (the same one as the page). Each TV has its own token; the page c
 download is only accepted if its SHA-256 matches the list, its package is the expected one, and
 Android itself refuses an update signed with a different key than the installed app. To go through
 TLS, put the server behind a reverse proxy and use its `https://` address in the app.
+
+## TVs outside your network (optional)
+
+A TV somewhere else (family, say) can use this server if you put a reverse proxy or tunnel in front of it. TV Patcher
+does not set that up and does not need it: it only offers a second port that is safe to point one at. Off by default.
+
+1. Set `PUBLIC_PORT=8094` and restart. It listens on `127.0.0.1`; if your proxy or tunnel runs somewhere that cannot
+   reach that, set `PUBLIC_BIND` to an address it can.
+2. Point your proxy or tunnel at that port, with HTTPS in front. **Never at 8093**: that is the page, and it has no login.
+3. On the TV, download the app from `https://tv.example.com/agent.apk`, install it, and when it asks for the server type
+   `https://tv.example.com` (with the `https://`).
+4. The TV shows a 6-digit code. Get it from whoever is at the TV and type it on your page, under **Internet pairing
+   requests**. Then pick its apps and press **Run now** as usual.
+
+With a Cloudflare Tunnel, for example, the ingress rules are:
+
+```yaml
+ingress:
+  - hostname: tv.example.com
+    path: ^/agent(/|\.apk$)
+    service: http://127.0.0.1:8094
+  - service: http_status:404
+```
+
+The app cannot solve a browser challenge, so leave that hostname out of Bot Fight Mode, challenge rules and Access logins.
+
+What the public port does and does not do:
+
+- It serves the app's own endpoints (`/agent/...`) and `/agent.apk`. There is no page, no `/api` and no `/d`; anything else is a 404.
+- Everything except the APK, the ping and asking to pair needs the token of a TV you approved. **Unpair** on the page revokes it.
+- A TV that asks to pair there is never paired by itself, whatever **Pair TVs by themselves** says, and is never matched
+  to an existing device by address or name.
+- Its pairing requests are listed separately and collapsed, at most 5 waiting and 20 an hour, and do not use up the places
+  for TVs on your network. **Dismiss all** clears them.
+- An approved TV is given the Telegram bot token and chat id like any other, so only approve people you would give those
+  to (or leave Telegram unset, or use a bot and chat made for this).
 
 ## Apps that were installed another way
 

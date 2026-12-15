@@ -99,6 +99,8 @@ type Enrollment struct {
 	ABIs      []string  `json:"abis"`
 	SDK       int       `json:"sdk"`
 	CreatedAt time.Time `json:"created_at"`
+	// Remote marks a request that came in on the public listener. Its Host is only for display.
+	Remote bool `json:"remote,omitempty"`
 
 	secret   string // proves the poller is the app that enrolled
 	token    string // set once approved, handed over once
@@ -118,6 +120,13 @@ const EnrollTTL = enrollTTL
 
 // maxEnrollments bounds what an unauthenticated caller can make the server remember.
 const maxEnrollments = 20
+
+// Requests from the public listener have their own, smaller limits, so strangers who find it can
+// neither fill the page nor use up the places for TVs on the LAN.
+const (
+	maxRemoteEnrollments = 5
+	maxRemotePerHour     = 20
+)
 
 func (s *Store) writeAgents() error { return s.write("agents.json", s.agents) }
 
@@ -376,7 +385,9 @@ func (s *Store) DeviceForTV(host, name string) string {
 		}
 	}
 	for _, d := range s.settings.Devices {
-		if name != "" && strings.EqualFold(d.Name, strings.TrimSpace(name)) {
+		// a device without an address was paired over the internet: a LAN TV that happens to have the
+		// same name must not take it over
+		if d.Host != "" && name != "" && strings.EqualFold(d.Name, strings.TrimSpace(name)) {
 			return d.ID
 		}
 	}
@@ -463,6 +474,16 @@ func (s *Store) expireEnrollmentsLocked(now time.Time) {
 // NewEnrollment starts a pairing: the TV shows the code, the person types it on the page. The
 // returned secret is what the app polls with; it is shown to nobody else.
 func (s *Store) NewEnrollment(name, model, host string, abis []string, sdk int, now time.Time) (Enrollment, string, error) {
+	return s.newEnrollment(name, model, host, abis, sdk, false, now)
+}
+
+// NewRemoteEnrollment is NewEnrollment for a request that came in on the public listener. host is
+// whatever the caller or its proxy claims, and is never used to find a device.
+func (s *Store) NewRemoteEnrollment(name, model, host string, abis []string, sdk int, now time.Time) (Enrollment, string, error) {
+	return s.newEnrollment(name, model, host, abis, sdk, true, now)
+}
+
+func (s *Store) newEnrollment(name, model, host string, abis []string, sdk int, remote bool, now time.Time) (Enrollment, string, error) {
 	name = strings.TrimSpace(name)
 	if len(name) > 60 {
 		name = name[:60]
@@ -470,17 +491,33 @@ func (s *Store) NewEnrollment(name, model, host string, abis []string, sdk int, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireEnrollmentsLocked(now)
-	if len(s.enrollments) >= maxEnrollments {
-		return Enrollment{}, "", errors.New("too many pairings waiting; try again in a few minutes")
-	}
 	// a TV that tries again replaces its earlier request instead of piling up beside it
+	waiting := 0
 	for id, old := range s.enrollments {
-		if old.token == "" && old.Host == host && old.Name == name {
+		switch {
+		case old.Remote != remote:
+		case old.token == "" && old.Host == host && old.Name == name:
 			delete(s.enrollments, id)
+		default:
+			waiting++
 		}
 	}
+	limit := maxEnrollments
+	if remote {
+		limit = maxRemoteEnrollments
+		s.remoteAsked = slices.DeleteFunc(s.remoteAsked, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+		if len(s.remoteAsked) >= maxRemotePerHour {
+			return Enrollment{}, "", errors.New("too many pairing requests; try again later")
+		}
+	}
+	if waiting >= limit {
+		return Enrollment{}, "", errors.New("too many pairings waiting; try again in a few minutes")
+	}
+	if remote {
+		s.remoteAsked = append(s.remoteAsked, now)
+	}
 	e := &Enrollment{ID: randomHex(8), Code: sixDigits(), Name: name, Model: truncate(model, 80), Host: host,
-		ABIs: slices.Clone(abis), SDK: sdk, CreatedAt: now, secret: randomHex(16)}
+		ABIs: slices.Clone(abis), SDK: sdk, CreatedAt: now, Remote: remote, secret: randomHex(16)}
 	s.enrollments[e.ID] = e
 	return *e, e.secret, nil
 }
@@ -501,6 +538,19 @@ func (s *Store) DismissEnrollment(id string) error {
 	}
 	delete(s.enrollments, id)
 	return nil
+}
+
+// DismissRemoteEnrollments forgets every waiting pairing from the public listener, and the hour's
+// count of them, so a TV that was crowded out can ask at once.
+func (s *Store) DismissRemoteEnrollments() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, e := range s.enrollments {
+		if e.Remote && e.token == "" {
+			delete(s.enrollments, id)
+		}
+	}
+	s.remoteAsked = nil
 }
 
 // Enrollments lists the pairings waiting for approval, oldest first.
@@ -548,11 +598,20 @@ func (s *Store) ApproveEnrollment(id, code, deviceID, newName string, now time.T
 		if name == "" {
 			name = e.Name
 		}
-		d, err := s.addDeviceLocked(name, e.Host)
+		host := e.Host
+		if e.Remote {
+			host = "" // the address of a proxy or a claim in a header: not where the TV can be found
+		}
+		d, err := s.addDeviceLocked(name, host)
 		if err != nil {
 			return Device{}, err
 		}
 		dev = d
+		if e.Remote { // nothing else saves the new device when the TV sent no CPU list
+			if err := s.write("settings.json", s.settings); err != nil {
+				return Device{}, err
+			}
+		}
 	}
 	token := randomHex(32)
 	prev := s.agents.Agents[dev.ID]

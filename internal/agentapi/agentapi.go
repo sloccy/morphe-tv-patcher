@@ -76,6 +76,23 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// PublicHandler is for a listener that may be exposed to the internet through a reverse proxy or a
+// tunnel: what the TV app needs and nothing else. It has no page, and a TV that asks to be paired
+// here always waits for its code to be typed on the LAN page, whatever address it seems to have.
+func (s *Server) PublicHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /agent.apk", s.serveAgentAPK)
+	mux.HandleFunc("GET /agent/ping", s.ping)
+	mux.HandleFunc("POST /agent/enroll", s.enrollRemote)
+	mux.HandleFunc("GET /agent/enroll/{id}", s.collect)
+	mux.HandleFunc("GET /agent/manifest", s.authed(s.manifest))
+	mux.HandleFunc("GET /agent/wait", s.authed(s.wait))
+	mux.HandleFunc("POST /agent/report", s.authed(s.report))
+	mux.HandleFunc("POST /agent/log", s.authed(s.uploadLog))
+	mux.HandleFunc("GET /agent/apk/{sha}", s.authed(s.apkFile))
+	return mux
+}
+
 const (
 	maxJSON = 1 << 20
 	maxLog  = 1 << 20
@@ -191,6 +208,30 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"id": e.ID, "secret": secret, "code": e.Code, "approved": approved})
 }
 
+// enrollRemote is enroll on the public listener. It never approves anything by itself.
+func (s *Server) enrollRemote(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var in enrollIn
+	if !decode(w, r, &in) {
+		return
+	}
+	if len(in.ABIs) > 16 {
+		fail(w, http.StatusBadRequest, "bad request: too many CPU types")
+		return
+	}
+	// only shown on the page: without a proxy in front, the caller can put anything here
+	host := "internet"
+	if ip := net.ParseIP(r.Header.Get("Cf-Connecting-Ip")); ip != nil {
+		host = ip.String()
+	}
+	e, secret, err := s.Store.NewRemoteEnrollment(in.Name, in.Model, host, in.ABIs, in.SDK, s.now())
+	if err != nil {
+		fail(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": e.ID, "secret": secret, "code": e.Code, "approved": false})
+}
+
 // autoApprove pairs a TV without its code when that is switched on (the default) and the request
 // comes from this network. The device is the one already at its address, else the one with its
 // name, else a new one. The rules: a private address that is not this machine, at most a few an
@@ -300,7 +341,12 @@ func (s *Server) serveAgentAPK(w http.ResponseWriter, r *http.Request) {
 	serveFile(w, r, s.AgentAPK, "tv-patcher.apk")
 }
 
+// downloadTimeout replaces the server's write timeout for an APK: a patched app can take far longer
+// than that to reach a TV on a slow connection.
+const downloadTimeout = 30 * time.Minute
+
 func serveFile(w http.ResponseWriter, r *http.Request, path, name string) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(downloadTimeout))
 	f, err := os.Open(path) //nolint:gosec // a path we recorded ourselves, never one the caller chose
 	if err != nil {
 		fail(w, http.StatusNotFound, "file is gone: the server will build it again at its next run")
