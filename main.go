@@ -140,7 +140,6 @@ func setup() (*app, error) {
 			}
 			list := patches.FromCLI(rel.Tag, patches.ParseListPatches(stable), patches.ParseListPatches(all), names)
 			list.SetPatches(patches.ParsePatchInfo(all))
-			list.SetCoverage(patches.ParseCoverage(all))
 			return list, nil
 		},
 		PausedUntil: apkmirror.Shared.BlockedUntil,

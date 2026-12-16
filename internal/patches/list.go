@@ -28,7 +28,6 @@ type App struct {
 	Experimental bool     `json:"experimental"` // the target version is marked experimental
 	Patches      []Patch  `json:"patches"`      // the patches written for this app
 	stable       map[string]bool
-	coverage     map[string]int // version -> how many default-enabled patches support it
 }
 
 // Pick returns the version to build: the newest stable one. Only when no version is stable is the
@@ -41,10 +40,9 @@ func (a App) Pick() (version string, experimental bool) {
 	return vs[len(vs)-1], experimental
 }
 
-// candidates are the versions that may be built, oldest first: the stable ones (or all of them
-// when none is stable), without those that fewer than half as many patches support as the best
-// covered one. A single minor patch naming a newer version must not move the app to a version the
-// rest of its patches do not apply to, while a release that only drops a patch or two still counts.
+// candidates are the versions that may be built, oldest first: the stable ones, or all of them
+// when none is stable. How many patches support a version plays no part: the newest is built with
+// whichever default patches support it, even if an older version has more.
 func (a App) candidates() (vs []string, experimental bool) {
 	for _, v := range a.Versions {
 		if a.stable[v] {
@@ -52,19 +50,9 @@ func (a App) candidates() (vs []string, experimental bool) {
 		}
 	}
 	if len(vs) == 0 {
-		vs, experimental = a.Versions, len(a.Versions) > 0
+		return a.Versions, len(a.Versions) > 0
 	}
-	most := 0
-	for _, v := range vs {
-		most = max(most, a.coverage[v])
-	}
-	var out []string
-	for _, v := range vs {
-		if 2*a.coverage[v] >= most {
-			out = append(out, v)
-		}
-	}
-	return out, experimental
+	return vs, false
 }
 
 // Some apps carry the CPU in their version name (6.23.23+v15.5.0.70-armv7a).
@@ -139,16 +127,6 @@ func (l *List) SetPatches(perPkg map[string][]Patch, universal []Patch) {
 	}
 }
 
-// SetCoverage records how many default-enabled patches support each version of each app, and
-// picks the targets again with that in mind.
-func (l *List) SetCoverage(perPkg map[string]map[string]int) {
-	for i := range l.Apps {
-		a := &l.Apps[i]
-		a.coverage = perPkg[a.Package]
-		a.Target, a.Experimental = a.Pick()
-	}
-}
-
 type listFile struct {
 	Version  string            `json:"version"`
 	AppNames map[string]string `json:"appNames"`
@@ -183,7 +161,6 @@ func ParseList(data []byte) (*List, error) {
 		stableMark[pkg][v] = true
 	}
 	perPkgPatches := map[string][]Patch{}
-	coverage := map[string]map[string]int{}
 	var universal []Patch
 	for _, p := range f.Patches {
 		perPkg := map[string][]string{}
@@ -208,9 +185,6 @@ func ParseList(data []byte) (*List, error) {
 		}
 		for pkg, vs := range perPkg {
 			versions[pkg] = append(versions[pkg], vs...)
-			if p.Use == nil || *p.Use {
-				countVersions(coverage, pkg, vs)
-			}
 		}
 		if p.Name != "" {
 			info := Patch{Name: p.Name, Description: p.Description, Default: p.Use == nil || *p.Use}
@@ -232,25 +206,10 @@ func ParseList(data []byte) (*List, error) {
 		l.Apps = append(l.Apps, a)
 	}
 	sort.Slice(l.Apps, func(i, j int) bool { return l.Apps[i].Name < l.Apps[j].Name })
-	l.SetCoverage(coverage)
 	for i := range l.Apps {
 		l.byPkg[l.Apps[i].Package] = &l.Apps[i]
 	}
 	return l, nil
-}
-
-// countVersions counts one patch towards each version it names for pkg.
-func countVersions(into map[string]map[string]int, pkg string, vs []string) {
-	if into[pkg] == nil {
-		into[pkg] = map[string]int{}
-	}
-	seen := map[string]bool{}
-	for _, v := range vs {
-		if !seen[v] {
-			seen[v] = true
-			into[pkg][v]++
-		}
-	}
 }
 
 // App returns the app for a package, if the bundle supports it.

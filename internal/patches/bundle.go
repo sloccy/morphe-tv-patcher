@@ -37,31 +37,6 @@ func ParseListPatches(out []byte) map[string][]string {
 	return res
 }
 
-// ParseCoverage reads the same `list-patches -p -v` output for how many default-enabled patches
-// support each version of each package.
-func ParseCoverage(out []byte) map[string]map[string]int {
-	res := map[string]map[string]int{}
-	var block []string
-	flush := func() {
-		text := strings.Join(block, "\n")
-		block = block[:0]
-		if !strings.Contains("\n"+text, "\nEnabled: true") {
-			return
-		}
-		for pkg, vs := range ParseListPatches([]byte(text)) {
-			countVersions(res, pkg, vs)
-		}
-	}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if strings.HasPrefix(line, "Name: ") {
-			flush()
-		}
-		block = append(block, strings.TrimRight(line, "\r"))
-	}
-	flush()
-	return res
-}
-
 // ParsePatchInfo reads the same `list-patches -p -v` output for the patches themselves: the
 // patches written for each package, and the ones that name no package (any app can use them).
 func ParsePatchInfo(out []byte) (perPkg map[string][]Patch, universal []Patch) {
