@@ -59,6 +59,38 @@ type Device struct {
 	Host string      `json:"host"`
 	Apps []AppChoice `json:"apps"`           // this device's own extra apps (on top of its sets)
 	Sets []string    `json:"sets,omitempty"` // ids of the app sets it uses, in order
+	Wake *Wake       `json:"wake,omitempty"` // nil until it is set on the page: see WakeSettings
+}
+
+// Wake is whether the TV app may wake its device to finish installs that need a confirmation
+// pressed, and the hours in which it may not.
+type Wake struct {
+	Enabled bool   `json:"enabled"`
+	Quiet   bool   `json:"quiet"` // no waking between From and To
+	From    string `json:"from"`  // "HH:MM" on the device's own clock
+	To      string `json:"to"`    // "HH:MM"; before From means the window crosses midnight
+}
+
+// WakeSettings is the device's wake choice. Until one is saved it is off, with the night already
+// filled in as the hours to leave alone.
+func (d Device) WakeSettings() Wake {
+	if d.Wake == nil {
+		return Wake{Quiet: true, From: "22:00", To: "08:00"}
+	}
+	return *d.Wake
+}
+
+// Validate refuses times the TV app could not read, and a window that is empty.
+func (w Wake) Validate() error {
+	for _, t := range []string{w.From, w.To} {
+		if _, err := time.Parse("15:04", t); err != nil || len(t) != 5 {
+			return fmt.Errorf("%q is not a time like 22:00", t)
+		}
+	}
+	if w.Quiet && w.From == w.To {
+		return errors.New("the no-wake window starts and ends at the same time")
+	}
+	return nil
 }
 
 // AppSet is a named list of apps that can be given to several devices at once.
@@ -626,6 +658,21 @@ func (s *Store) SetDeviceSets(deviceID string, ids []string) error {
 		}
 	}
 	s.settings.Devices[i].Sets = out
+	return s.write("settings.json", s.settings)
+}
+
+// SetDeviceWake saves a device's wake choice.
+func (s *Store) SetDeviceWake(deviceID string, w Wake) error {
+	if err := w.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.deviceIndex(deviceID)
+	if i < 0 {
+		return errors.New("no such device")
+	}
+	s.settings.Devices[i].Wake = &w
 	return s.write("settings.json", s.settings)
 }
 

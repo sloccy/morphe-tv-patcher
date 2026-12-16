@@ -54,6 +54,8 @@ type AgentReport struct {
 	LateMinutes   int  `json:"late_minutes,omitempty"`
 	StandbyBucket int  `json:"standby_bucket,omitempty"`
 	BatteryExempt bool `json:"battery_exempt,omitempty"`
+	// Wake is what happened the last time the app woke its device, in the app's words.
+	Wake string `json:"wake,omitempty"`
 }
 
 // AgentPending is an install the TV cannot do by itself.

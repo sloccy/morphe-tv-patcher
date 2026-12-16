@@ -156,6 +156,15 @@ func (s *Server) seen(ctx context.Context, a store.Agent) store.Agent {
 	return a
 }
 
+func (s *Server) wakeSettings(id string) store.Wake {
+	for _, d := range s.Store.Settings().Devices {
+		if d.ID == id {
+			return d.WakeSettings()
+		}
+	}
+	return store.Device{}.WakeSettings()
+}
+
 func (s *Server) deviceName(id string) string {
 	for _, d := range s.Store.Settings().Devices {
 		if d.ID == id {
@@ -414,7 +423,7 @@ func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, a store.Agent)
 	out := manifestOut{ServerVersion: s.Version, Now: s.now().Format(time.RFC3339), DeviceID: a.DeviceID,
 		Name: s.deviceName(a.DeviceID), RunSeq: a.RunSeq, SendLog: a.SendLog,
 		Settings: map[string]any{"interval_minutes": int(s.Interval / time.Minute), "install_while_playing": false,
-			"update_cooldown_minutes": int(s.UpdateCooldown / time.Minute)},
+			"update_cooldown_minutes": int(s.UpdateCooldown / time.Minute), "wake": s.wakeSettings(a.DeviceID)},
 		Telegram: map[string]string{"token": s.TelegramToken, "chat": s.TelegramChat},
 		Packages: []manifestPackage{}}
 	if info, err := s.agentFile(); err == nil {
@@ -470,6 +479,7 @@ type ReportIn struct {
 	LateMinutes   int                  `json:"late_minutes"`
 	StandbyBucket int                  `json:"standby_bucket"`
 	BatteryExempt bool                 `json:"battery_exempt"`
+	Wake          string               `json:"wake"`
 	// SentLog says the TV has sent its debug log, so the request for one is done.
 	SentLog bool `json:"sent_log"`
 }
@@ -511,7 +521,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, a store.Agent) {
 		}
 		x.Report = &store.AgentReport{At: now, Result: truncate(in.Result, 500), Pending: in.Pending, Items: in.Items,
 			Settings: in.Settings, Model: truncate(in.Model, 80), Android: truncate(in.Android, 40), LogAt: logAt(x.Report),
-			LateMinutes: in.LateMinutes, StandbyBucket: in.StandbyBucket, BatteryExempt: in.BatteryExempt}
+			Wake: truncate(in.Wake, 300), LateMinutes: in.LateMinutes, StandbyBucket: in.StandbyBucket, BatteryExempt: in.BatteryExempt}
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -84,6 +84,16 @@ public class Main {
     p("view_settings", PuppetRules.viewing(true, false, "com.android.tv.settings", quiet, me));
     p("view_our_own_app", PuppetRules.viewing(true, false, me, quiet, me));
     p("view_unknown_front_silent", PuppetRules.viewing(true, false, null, quiet, me));
+    p("wake_off", PuppetRules.mayWake(false, false, "22:00", "08:00", 720));
+    p("wake_any_hour", PuppetRules.mayWake(true, false, "22:00", "08:00", 180));
+    p("wake_day", PuppetRules.mayWake(true, true, "22:00", "08:00", 720));
+    p("wake_before_midnight", PuppetRules.mayWake(true, true, "22:00", "08:00", 1380));
+    p("wake_after_midnight", PuppetRules.mayWake(true, true, "22:00", "08:00", 180));
+    p("wake_at_start", PuppetRules.mayWake(true, true, "22:00", "08:00", 1320));
+    p("wake_at_end", PuppetRules.mayWake(true, true, "22:00", "08:00", 480));
+    p("wake_same_day_inside", PuppetRules.mayWake(true, true, "13:00", "15:00", 840));
+    p("wake_same_day_outside", PuppetRules.mayWake(true, true, "13:00", "15:00", 960));
+    p("wake_unreadable_window", PuppetRules.mayWake(true, true, "", "", 720));
     p("readable_installer", PuppetRules.readable(PI));
     p("readable_netflix", PuppetRules.readable("com.netflix.ninja"));
     p("readable_tv_settings", PuppetRules.readable("com.android.tv.settings"));
@@ -109,6 +119,8 @@ public class Main {
 		"restricted_errored": "blocked", "restricted_unknown": "unknown", "view_screen_off": "false", "view_playing": "true", "view_app_in_front": "true", "view_home_screen": "false",
 		"view_screensaver": "false", "view_settings": "false", "view_our_own_app": "false", "view_unknown_front_silent": "false",
 		"silent_30": "false", "silent_31": "true", "silent_32": "true", "silent_33": "true", "silent_34": "true", "silent_35": "true",
+		"wake_off": "false", "wake_any_hour": "true", "wake_day": "true", "wake_before_midnight": "false", "wake_after_midnight": "false",
+		"wake_at_start": "false", "wake_at_end": "true", "wake_same_day_inside": "false", "wake_same_day_outside": "true", "wake_unreadable_window": "false",
 		"readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
 	}
 	seen := map[string]string{}

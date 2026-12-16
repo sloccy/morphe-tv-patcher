@@ -189,6 +189,16 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
 - **Troubleshooting.** `adb logcat -s TVPatcher` shows what the accessibility service sees and presses. Running
   `uiautomator dump` briefly unbinds every accessibility service, which looks like a crash loop in that log but is not.
 
+### Waking a device to finish installs
+
+A confirmation can only be pressed while the screen is on, so on a device that sleeps (a Shield on Android 11 asks
+before every update) installs wait for someone to turn it on. **Wake for installs**, per device on the page, lets the
+app do that itself: when Android asks, it wakes the device, goes to the home screen and pauses media so nothing plays,
+presses the button, and puts the device back to sleep. It is off until switched on, and each device has its own
+no-wake hours (22:00 to 08:00 to start with, on the device's clock). Waking can turn the TV on over HDMI-CEC. After a
+wake in which nothing could be installed it waits six hours before trying again. TV Patcher's own update never wakes
+a device. To see what it does on a particular TV, use **Test waking** in the app's Settings.
+
 ### On Android 11 (NVIDIA Shield)
 
 Shields run Android 11 (SHIELD Experience 9.x is NVIDIA's own version number). Updates with no screen are new in Android 12,

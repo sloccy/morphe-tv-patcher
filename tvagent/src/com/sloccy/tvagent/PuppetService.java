@@ -87,7 +87,7 @@ public final class PuppetService extends AccessibilityService {
                 try {
                     Prefs p = new Prefs(c);
                     long now = System.currentTimeMillis();
-                    if (!p.paired() || now - lastWakeCheck < WAKE_GAP_MS) return;
+                    if (Waker.active || !p.paired() || now - lastWakeCheck < WAKE_GAP_MS) return; // our own wake is already inside a check
                     lastWakeCheck = now;
                     Scheduler.now(c, Scheduler.NOW, 0); // the job scheduler runs it off the main thread, and the same way as every other check
                 } catch (Throwable t) {
@@ -173,6 +173,16 @@ public final class PuppetService extends AccessibilityService {
         } catch (Throwable t) {
             Puppet.line("could not change what it listens to: " + t);
         }
+    }
+
+    static boolean home() {
+        PuppetService s = instance;
+        return s != null && s.performGlobalAction(GLOBAL_ACTION_HOME);
+    }
+
+    static boolean sleepDevice() {
+        PuppetService s = instance;
+        return s != null && s.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
     }
 
     /** Starts switching on every access in keys that is off. Called from the app's screen. */

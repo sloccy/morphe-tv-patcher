@@ -391,6 +391,33 @@ async function doUnpairApp(dev) {
   await act({ key: "unpairapp-" + dev.id, scope: "device:" + dev.id, run: () => api("DELETE", "/api/devices/" + encodeURIComponent(dev.id) + "/agent"), ok: "Unpaired." });
 }
 
+// Whether the TV's app may wake its device to press Android's install confirmations, and when it may not.
+function wakeSection(dev) {
+  if (!dev.agent) return null;
+  const id = "wake-" + dev.id;
+  const cur = (drafts.wake || (drafts.wake = {}))[dev.id] || dev.wake_now;
+  const dirty = !!drafts.wake[dev.id];
+  const edit = patch => { drafts.wake[dev.id] = Object.assign({}, cur, patch); render(); };
+  const save = () => act({ key: id, scope: "device:" + dev.id, run: async () => {
+    await api("PUT", "/api/devices/" + encodeURIComponent(dev.id) + "/wake", drafts.wake[dev.id]);
+    delete drafts.wake[dev.id];
+  }, ok: "Saved. The TV picks it up at its next check." });
+  const time = (key, label) => h("input", { type: "time", id: id + "-" + key, value: cur[key], "aria-label": label,
+    disabled: !cur.enabled || !cur.quiet, onchange: ev => edit({ [key]: ev.target.value }) });
+  const r = dev.agent.report || {};
+  const summary = !cur.enabled ? "off" : cur.quiet ? "on, not between " + cur.from + " and " + cur.to : "on, at any hour";
+  return det("wake:" + dev.id, false, dirty, { class: "sub-details" }, h("span", {}, h("strong", {}, "Wake for installs: "), summary),
+    h("div", { class: "sub gap-top" }, "When Android wants an install confirmed and the device is asleep, TV Patcher wakes it, goes to the home screen, presses the button and puts it back to sleep. This can turn the TV on."),
+    h("label", { class: "row tight gap-top" },
+      h("input", { type: "checkbox", id: id + "-on", checked: cur.enabled, onchange: ev => edit({ enabled: ev.target.checked }) }), " Wake this device to finish installs"),
+    h("label", { class: "row tight gap-top" },
+      h("input", { type: "checkbox", id: id + "-quiet", checked: cur.quiet, disabled: !cur.enabled, onchange: ev => edit({ quiet: ev.target.checked }) }), " Don't wake it overnight"),
+    h("div", { class: "row tight gap-top" }, "No waking from", time("from", "No waking from"), "to", time("to", "No waking until")),
+    r.wake ? h("div", { class: "sub gap-top" }, "Last wake: " + r.wake) : null,
+    h("div", { class: "row gap-top" },
+      h("button", { class: "primary", id: id + "-save", disabled: !dirty || busy.has(id), onclick: save }, "Save")));
+}
+
 // TVs that opened TV Patcher and are showing a code, waiting for someone to type it here.
 function waitingSection() {
   const all = server.enrollments || [];
@@ -510,6 +537,7 @@ function deviceCard(dev) {
       h("button", { class: "danger", id: "rm-" + dev.id, disabled: busy.has("rm-" + dev.id), onclick: () => doRemove(dev) }, "Remove")),
     msgLine(scope),
     details,
+    wakeSection(dev),
     det("apps:" + dev.id, true, dirty || saving, { class: "sub-details" }, appsSummary(dev),
       setChecks,
       h("div", { class: "sub gap-top" }, (server.sets || []).length ? "Extra apps for this TV only" : "Apps for this TV (create an app set to give the same apps to several TVs)"),

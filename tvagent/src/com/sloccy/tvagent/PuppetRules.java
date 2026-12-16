@@ -106,6 +106,25 @@ final class PuppetRules {
         return true;
     }
 
+    /** Minutes since midnight for "HH:MM", or -1 when it is not a time. */
+    static int minuteOf(String t) {
+        if (t == null || !t.matches("([01]\\d|2[0-3]):[0-5]\\d")) return -1;
+        return Integer.parseInt(t.substring(0, 2)) * 60 + Integer.parseInt(t.substring(3));
+    }
+
+    /**
+     * Whether the device may be woken at this minute of its day. The no-wake window includes its start, not its end, and
+     * may cross midnight. A window that cannot be read means no waking: better a late update than a TV on at night.
+     */
+    static boolean mayWake(boolean enabled, boolean quiet, String from, String to, int now) {
+        if (!enabled) return false;
+        if (!quiet) return true;
+        int a = minuteOf(from), b = minuteOf(to);
+        if (a < 0 || b < 0 || a == b) return false;
+        boolean inside = a < b ? now >= a && now < b : now >= a || now < b;
+        return !inside;
+    }
+
     /** The row on a settings list whose text is this app's name, or -1. */
     static int pickRow(List<String> texts, String label) {
         String want = norm(label);

@@ -955,6 +955,14 @@ public final class MainActivity extends Activity {
         permissionRows();
 
         button("All permissions and access…", this::showAccess);
+        button("Test waking (sleeps for 30 s, wakes to the home screen, sleeps again)", () -> {
+            if (!Puppet.connected) {
+                android.widget.Toast.makeText(this, "Switch on “Operate the TV for you” first", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            android.widget.Toast.makeText(this, "Going to sleep. Watch the TV: it should wake in about 30 seconds.", android.widget.Toast.LENGTH_LONG).show();
+            Waker.test(this);
+        });
 
         space(14);
         page.addView(Ui.sectionTitle(this, "Server"));

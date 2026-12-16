@@ -81,6 +81,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/devices/{id}", s.removeDevice)
 	mux.HandleFunc("PUT /api/devices/{id}/apps", s.exclusive(s.setApps))
 	mux.HandleFunc("PUT /api/devices/{id}/sets", s.exclusive(s.setDeviceSets))
+	mux.HandleFunc("PUT /api/devices/{id}/wake", s.setDeviceWake)
 	mux.HandleFunc("POST /api/sets", s.exclusive(s.addSet))
 	mux.HandleFunc("PUT /api/sets/{id}", s.exclusive(s.updateSet))
 	mux.HandleFunc("DELETE /api/sets/{id}", s.removeSet)
@@ -271,6 +272,7 @@ func mergedApps(sources []store.Source, lists map[string]*patches.List) []appRow
 type deviceRow struct {
 	store.Device
 	Effective []store.EffectiveApp     `json:"effective"` // everything it gets: its sets plus its own extras
+	WakeNow   store.Wake               `json:"wake_now"`  // its wake choice, with the defaults filled in
 	Installs  map[string]store.Install `json:"installs"`
 	Last      []runner.Result          `json:"last"`
 	Info      *store.DeviceInfo        `json:"info,omitempty"` // CPU list and Android level, once reached
@@ -380,7 +382,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out["patch_choice"] = choice
 	devs := make([]deviceRow, 0, len(settings.Devices))
 	for _, d := range settings.Devices {
-		row := deviceRow{Device: d, Installs: map[string]store.Install{}, Plan: map[string]appPlan{}, Effective: store.Effective(settings, d.ID)}
+		row := deviceRow{Device: d, WakeNow: d.WakeSettings(), Installs: map[string]store.Install{}, Plan: map[string]appPlan{}, Effective: store.Effective(settings, d.ID)}
 		if info, ok := s.Store.DeviceInfo(d.ID); ok {
 			row.Info, row.Is64 = &info, abi.Is64(info.ABIs)
 		}
@@ -543,6 +545,25 @@ func (s *Server) setApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apps": len(apps), "unchecked": unchecked})
+}
+
+// setDeviceWake saves whether a TV's app may wake its device for installs, and its no-wake hours.
+func (s *Server) setDeviceWake(w http.ResponseWriter, r *http.Request) {
+	var in store.Wake
+	if !decode(w, r, &in) {
+		return
+	}
+	id := r.PathValue("id")
+	if !s.hasDevice(id) {
+		fail(w, http.StatusNotFound, "no such device")
+		return
+	}
+	if err := s.Store.SetDeviceWake(id, in); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Store.Kick(id)
+	writeJSON(w, http.StatusOK, in)
 }
 
 func (s *Server) hasDevice(id string) bool {

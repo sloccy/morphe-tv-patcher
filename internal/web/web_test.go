@@ -981,3 +981,24 @@ func TestInternetPairingRequestsAreMarkedAndDismissedTogether(t *testing.T) {
 		t.Fatalf("%+v", left)
 	}
 }
+
+func TestWakeSettingsAreValidated(t *testing.T) {
+	for _, c := range []struct {
+		w  store.Wake
+		ok bool
+	}{
+		{store.Wake{Enabled: true, Quiet: true, From: "22:00", To: "08:00"}, true},
+		{store.Wake{Enabled: true, From: "00:00", To: "00:00"}, true},
+		{store.Wake{Quiet: true, From: "09:00", To: "09:00"}, false},
+		{store.Wake{Quiet: true, From: "25:00", To: "08:00"}, false},
+		{store.Wake{Quiet: true, From: "9:00", To: "10:00"}, false},
+		{store.Wake{Quiet: true}, false},
+	} {
+		if err := c.w.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: err = %v, want ok = %v", c.w, err, c.ok)
+		}
+	}
+	if d := (store.Device{}).WakeSettings(); d.Enabled || !d.Quiet || d.Validate() != nil {
+		t.Errorf("a device nobody has set up must not wake, and keeps the night free: %+v", d)
+	}
+}

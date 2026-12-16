@@ -44,12 +44,24 @@ final class Checker {
     private final boolean runNow;
     private String only;         // when set, a check of this one package, installed even if it is already current
     private boolean forceOnly;
+    private boolean wakeOk = true; // until the apps are done: nothing later in a check may wake the device
     private String setId = ""; // which set of apps the server offers now: changes when any app's build does
     private final Installer.Launcher launcher;
     /** Starts the system's confirmation screen from the background and waits only briefly for it to be answered. */
     private final Installer.Launcher background = new Installer.Launcher() {
         @Override
         public void launch(Intent confirm) {
+            if (DeviceFacts.screenOn(ctx) && !Waker.active) {
+                show(confirm);
+                return;
+            }
+            // this arrives on the main thread, and waking takes a few seconds
+            new Thread(() -> {
+                if (Waker.allowed(ctx) && Waker.wake(ctx, log)) show(confirm);
+            }, "wake").start();
+        }
+
+        private void show(Intent confirm) {
             try {
                 ctx.startActivity(confirm);
             } catch (Exception e) {
@@ -129,6 +141,7 @@ final class Checker {
         try {
             return k.check(why);
         } finally {
+            Waker.finish(k.ctx, k.log, k.installed.size()); // only does something if the check died while the device was awake
             Puppet.sink = null;
             step = "";
             RUNNING.set(false);
@@ -204,6 +217,8 @@ final class Checker {
                 }
             }
             oldHelper();
+            wakeOk = false;
+            Waker.finish(ctx, log, installed.size());
             prefs.putLong("last_run_seq", runSeq);
             prefs.put("items_json", items.toString());
             prefs.put("pending_json", pending.toString());
@@ -375,6 +390,11 @@ final class Checker {
             prefs.putInt("interval_server", s.optInt("interval_minutes", 0));
             prefs.putInt("playing_server", s.optBoolean("install_while_playing") ? 1 : 0);
             if (s.has("update_cooldown_minutes")) prefs.putInt("cooldown_server", Math.max(0, s.optInt("update_cooldown_minutes")));
+            JSONObject w = s.optJSONObject("wake"); // a server too old to say leaves waking off
+            prefs.putInt("wake_enabled", w != null && w.optBoolean("enabled") ? 1 : 0);
+            prefs.putInt("wake_quiet", w == null || w.optBoolean("quiet", true) ? 1 : 0);
+            prefs.put("wake_from", w == null ? "" : w.optString("from"));
+            prefs.put("wake_to", w == null ? "" : w.optString("to"));
         }
         JSONObject t = m.optJSONObject("telegram");
         if (t != null) {
@@ -391,12 +411,13 @@ final class Checker {
      * Who can answer Android's confirmation screens for this check: the person's screen when the app is open, or
      * the app itself in the background, which works when it may start a screen from the background (Display over
      * other apps) and the accessibility service is on to press the button. Null when neither is possible, and the
-     * change waits until the app is opened or the TV turns on.
+     * change waits until the app is opened or the TV turns on, unless this device may be woken for it.
      */
     private Installer.Launcher confirmLauncher() {
         if (launcher != null) return launcher;
         // only once the puppeteer has really pressed a confirmation: until then a dialog nobody presses would just sit on the screen
-        if (Puppet.connected && prefs.getLong("puppet_pressed_at", 0) > 0 && DeviceFacts.canDrawOverlays(ctx) && DeviceFacts.screenOn(ctx)) return background;
+        if (Puppet.connected && prefs.getLong("puppet_pressed_at", 0) > 0 && DeviceFacts.canDrawOverlays(ctx)
+                && (DeviceFacts.screenOn(ctx) || (wakeOk && Waker.allowed(ctx)))) return background;
         return null;
     }
 
@@ -757,7 +778,7 @@ final class Checker {
                     .put("android", android.os.Build.VERSION.RELEASE).put("sdk", android.os.Build.VERSION.SDK_INT)
                     .put("abis", new JSONArray(android.os.Build.SUPPORTED_ABIS)).put("result", result).put("settings", settings)
                     .put("late_minutes", prefs.getInt("late_minutes", 0)).put("standby_bucket", DeviceFacts.standbyBucket(ctx))
-                    .put("battery_exempt", DeviceFacts.batteryExempt(ctx))
+                    .put("battery_exempt", DeviceFacts.batteryExempt(ctx)).put("wake", prefs.get("wake_result"))
                     .put("packages", pk).put("items", slimItems()).put("pending", slimPending()).put("sent_log", sentLog);
             Http.Reply r = Http.postJson(log, prefs.server() + "/agent/report", prefs.token(), body.toString());
             if (!r.ok()) log.line("the server did not take the report: " + r.code);
