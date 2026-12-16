@@ -124,10 +124,47 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The image takes whatever Morphe CLI is newest, so that release is tried before anything is
+  # built or published: if it no longer works with tv-patcher, the previous image stays.
+  morphe:
+    name: Morphe CLI works
+    needs: [tools, tvagent]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Get the TV app APK
+        uses: actions/download-artifact@v8
+        with:
+          name: tvagent-apk
+          path: tvagent/out
+
+      - name: List patches and patch an APK with it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MORPHE_VERSION: ${{ needs.tools.outputs.morphe }}
+          MORPHE_SHA256: ${{ needs.tools.outputs.morphe_sha256 }}
+        run: |
+          dir="$RUNNER_TEMP/morphe"
+          mkdir -p "$dir"
+          gh release download "$MORPHE_VERSION" -R MorpheApp/morphe-cli -p 'morphe-desktop-*-all.jar' -O "$dir/morphe.jar"
+          echo "${MORPHE_SHA256#sha256:}  $dir/morphe.jar" | sha256sum -c -
+          gh release download -R MorpheApp/morphe-patches -p '*.mpp' -O "$dir/patches.mpp"
+          .github/morphe-check.sh "$dir/morphe.jar" "$dir/patches.mpp" tvagent/out/tvagent.apk
+
   # On PRs: compile check only. On pushes: build natively per architecture, push by digest.
   build:
     name: Build ${{ matrix.arch }}
-    needs: [lint, tools, tvagent]
+    needs: [lint, tools, tvagent, morphe]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
