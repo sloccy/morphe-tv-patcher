@@ -492,14 +492,14 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 	rel, src := ld.rel, ld.src
 	var out []Result
 	name := pkg
-	newest := ""
-	if a, ok := ld.list.App(pkg); ok {
-		name, newest = a.Name, a.Target
+	listed, ok := ld.list.App(pkg)
+	if ok {
+		name = listed.Name
 	}
 	res := func(c *conn, ok bool, msg string) Result {
 		return Result{Device: c.dev.Name, Package: pkg, Name: name, OK: ok, Message: msg}
 	}
-	if newest == "" {
+	if listed.Target == "" {
 		for _, c := range cs {
 			out = append(out, res(c, false, fmt.Sprintf("%s: not supported by %s %s", name, src.Repo, rel.Tag)))
 		}
@@ -510,6 +510,7 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 	var need []*conn
 	for _, c := range cs {
 		in, has := r.Store.Install(c.dev.ID, pkg)
+		newest := listed.TargetFor(c.abis)
 		if c.agent && !o.Force {
 			// The TV pulls: the build is wanted once the server has recorded it, and it is there once the
 			// app has reported it. Either way there is nothing to build.
@@ -544,9 +545,10 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 	}
 	sort.Strings(keys)
 	recovered := false
+	built := map[string]string{} // build key -> the file this run patched for it
 	for _, key := range keys {
 		gc := groups[key]
-		out = append(out, r.appGroup(ctx, o, ld, pkg, name, newest, ov, gc, key, &recovered)...)
+		out = append(out, r.appGroup(ctx, o, ld, pkg, name, listed.TargetFor(gc[0].abis), ov, gc, key, built, &recovered)...)
 	}
 	r.prune(pkg)
 	return out
@@ -554,7 +556,7 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 
 // appGroup fetches, patches and installs one app for devices that share a CPU list.
 func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name, newest string,
-	ov store.Override, gc []*conn, key string, recovered *bool) []Result {
+	ov store.Override, gc []*conn, key string, built map[string]string, recovered *bool) []Result {
 	rel, mpp, src := ld.rel, ld.mpp, ld.src
 	var out []Result
 	res := func(c *conn, ok bool, msg string) Result {
@@ -613,15 +615,18 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		*recovered = true
 	}
 
-	// Patch once for this CPU list, unless this very build was made before and its result is
-	// still on disk. id identifies what came out, so the devices below can tell whether they
-	// already have it.
+	// Patch once for this input file, unless this very build was made before and its result is
+	// still on disk: earlier, or a moment ago for TVs with another CPU list that get the same
+	// file. id identifies what came out, so the devices below can tell whether they already have it.
 	out2 := r.outputPath(pkg, newest, rel.Tag, key, src.ID)
-	bk := r.buildKey(pkg, newest, src.ID, mpp, key, fetched.Path, ov)
+	bk := r.buildKey(pkg, newest, src.ID, mpp, fetched.Path, ov)
 	var patchErr error
 	id := ""
-	if !o.Force {
-		id = r.reuse(pkg, bk, out2)
+	switch {
+	case !o.Force:
+		id = r.reuse(pkg, newest, rel.Tag, bk, out2)
+	case built[bk] != "": // forced, but this run has already rebuilt it
+		id = r.reuseFrom(out2, r.Store.PatchedID(pkg, bk), built[bk])
 	}
 	if id != "" {
 		slog.Info("reusing the patched apk already built from these inputs", "package", pkg,
@@ -634,6 +639,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		if patchErr == nil {
 			if id = contentID(pkg, out2); id != "" {
 				_ = r.Store.SetPatchedID(pkg, bk, id)
+				built[bk] = out2
 			}
 		}
 	}
@@ -743,7 +749,9 @@ func (r *Runner) dropOld(pkg, version string) {
 	wanted := map[string]bool{version: true}
 	for _, l := range r.Lists() {
 		if a, ok := l.App(pkg); ok {
-			wanted[a.Target] = true
+			for _, v := range a.Targets() {
+				wanted[v] = true
+			}
 		}
 	}
 	_ = r.Store.UpdateApp(pkg, func(a *store.AppState) {
@@ -767,12 +775,16 @@ func (r *Runner) dropOld(pkg, version string) {
 			}
 		}
 	})
-	keep := pkg + "-" + safe(version) + "-"
+	keep := make([]string, 0, len(wanted)) // including another CPU's build of it, not published yet
+	for v := range wanted {
+		keep = append(keep, pkg+"-"+safe(v)+"-")
+	}
 	wantedByATV := r.Store.DesiredFiles() // a TV that has not downloaded its build yet still needs it
 	for _, pat := range []string{pkg + "-*.apk", pkg + "-*.result.json"} {
 		old, _ := filepath.Glob(filepath.Join(r.Cfg.Output(), pat))
 		for _, f := range old {
-			if !strings.HasPrefix(filepath.Base(f), keep) && !wantedByATV[f] {
+			kept := slices.ContainsFunc(keep, func(k string) bool { return strings.HasPrefix(filepath.Base(f), k) })
+			if !kept && !wantedByATV[f] {
 				_ = os.Remove(f)
 			}
 		}

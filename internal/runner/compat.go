@@ -86,9 +86,10 @@ func (r *Runner) judge(st store.Settings, deviceIDs []string) (problems []Proble
 				note(fmt.Sprintf("%s has not been reached yet, so its CPU is unknown (pair it first); %s was not checked", dev.Name, app.Name))
 				continue
 			}
-			builds, known := r.Store.Builds(e.Package, app.Target)
+			target := app.TargetFor(info.ABIs)
+			builds, known := r.Store.Builds(e.Package, target)
 			if !known {
-				if r.checking(e.Package, app.Target) {
+				if r.checking(e.Package, target) {
 					note(fmt.Sprintf("still checking which CPUs %s has builds for", app.Name))
 				} else {
 					note(fmt.Sprintf("could not check which CPUs %s has builds for", app.Name))
@@ -98,7 +99,7 @@ func (r *Runner) judge(st store.Settings, deviceIDs []string) (problems []Proble
 			if !runnable(builds, info.ABIs) {
 				problems = append(problems, Problem{Device: dev.Name, Package: e.Package, Name: app.Name,
 					Reason: fmt.Sprintf("%s %s only has %s builds; %s runs %s. The patches cannot give it this app.",
-						app.Name, app.Target, strings.Join(builds, ", "), dev.Name, strings.Join(info.ABIs, ", "))})
+						app.Name, target, strings.Join(builds, ", "), dev.Name, strings.Join(info.ABIs, ", "))})
 			}
 		}
 	}

@@ -62,7 +62,7 @@ type Fetched struct {
 	*verify.Verified
 	Detail        string   // "dropfolder", "cache", "apkmirror (chrome)", ...
 	LearnedSigner bool     // first time we recorded this app's signer
-	Available     []string // CPU builds this version is known to offer (from the release page or the file)
+	Available     []string // CPU builds the release page listed; empty when no page was read or it did not say
 }
 
 // FetchError says why nothing worked. Fatal means a wrong or tampered file was seen.
@@ -104,11 +104,9 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 			_ = e.Store.UpdateApp(a.Package, func(s *store.AppState) { s.SignerSHA256 = v.Signer })
 			slog.Warn("recorded signer for app (pin it with signer_sha256 to lock it in)", "package", a.Package, "signer", v.Signer)
 		}
-		avail := seenAvail
-		if len(avail) == 0 {
-			avail = v.ABIs
-		}
-		return &Fetched{Verified: v, Detail: detail, LearnedSigner: learned, Available: avail}
+		// Available comes from a release page only. The file's own CPUs (v.ABIs) say nothing about
+		// the release's other builds.
+		return &Fetched{Verified: v, Detail: detail, LearnedSigner: learned, Available: seenAvail}
 	}
 	note := func(label string, err error) {
 		if errors.Is(err, apkmirror.ErrNoBuild) {

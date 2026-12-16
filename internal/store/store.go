@@ -157,9 +157,10 @@ type AppState struct {
 	LastFetchAlert int64  `json:"last_fetch_alert,omitempty"` // unix seconds
 	FirstFailure   int64  `json:"first_failure,omitempty"`    // unix seconds of the first failure in the current streak
 	// Builds records which CPU builds a version of the app offers (ABI names, "*" = universal),
-	// learned from APKMirror or from a bundle we have. It lets the page refuse to give a device an
-	// app it cannot run without downloading anything.
-	Builds map[string][]string `json:"builds,omitempty"`
+	// learned from APKMirror's release page and nothing else. It lets the page refuse to give a
+	// device an app it cannot run without downloading anything. It was once saved as "builds",
+	// which could hold the CPUs of a single downloaded file, so those records are not read back.
+	Builds map[string][]string `json:"release_builds,omitempty"`
 	// ReleaseURLs remembers each version's APKMirror release page, which often differs from what
 	// the app's name suggests, so later lookups load it directly (one request, not several).
 	ReleaseURLs map[string]string `json:"release_urls,omitempty"`

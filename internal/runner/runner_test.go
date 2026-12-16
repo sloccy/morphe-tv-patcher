@@ -105,8 +105,8 @@ func newRig(t *testing.T) *rig {
 			if err := rg.fetchErrFor[a.Package]; err != nil {
 				return nil, err
 			}
-			path := "in.apkm"
-			if rg.cacheFetch { // a download that lands in the cache folder, as the real one does
+			path := "in-" + strings.Join(a.ABIs, "+") + ".apkm" // each CPU list gets its own file, as a rule
+			if rg.cacheFetch {                                  // a download that lands in the cache folder, as the real one does
 				path = filepath.Join(cfg.Cache(), a.Package+"-"+a.Version+".apkm")
 				_ = os.WriteFile(path, []byte("x"), 0o600)
 			}

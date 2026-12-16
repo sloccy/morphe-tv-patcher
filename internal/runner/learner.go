@@ -150,7 +150,8 @@ func (r *Runner) needs(st store.Settings, deviceIDs []string) []job {
 	var out []job
 	seen := map[string]bool{}
 	for _, id := range deviceIDs {
-		if info, ok := r.Store.DeviceInfo(id); !ok || len(info.ABIs) == 0 {
+		info, ok := r.Store.DeviceInfo(id)
+		if !ok || len(info.ABIs) == 0 {
 			continue
 		}
 		for _, e := range store.Effective(st, id) {
@@ -159,15 +160,19 @@ func (r *Runner) needs(st store.Settings, deviceIDs []string) []job {
 				continue
 			}
 			app, ok := l.App(e.Package)
-			if !ok || app.Target == "" || seen[jobKey(e.Package, app.Target)] {
+			if !ok || app.Target == "" {
 				continue
 			}
-			seen[jobKey(e.Package, app.Target)] = true
-			if _, known := r.Store.Builds(e.Package, app.Target); known {
+			target := app.TargetFor(info.ABIs)
+			if seen[jobKey(e.Package, target)] {
+				continue
+			}
+			seen[jobKey(e.Package, target)] = true
+			if _, known := r.Store.Builds(e.Package, target); known {
 				continue
 			}
 			src, _ := r.Store.Source(e.Source)
-			out = append(out, job{src: src, pkg: e.Package, name: app.Name, version: app.Target})
+			out = append(out, job{src: src, pkg: e.Package, name: app.Name, version: target})
 		}
 	}
 	return out

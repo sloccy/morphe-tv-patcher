@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 )
 
 // Patch is one patch in a bundle: what it does and whether it is applied unless asked otherwise.
@@ -25,20 +28,99 @@ type App struct {
 	Experimental bool     `json:"experimental"` // the target version is marked experimental
 	Patches      []Patch  `json:"patches"`      // the patches written for this app
 	stable       map[string]bool
+	coverage     map[string]int // version -> how many default-enabled patches support it
 }
 
 // Pick returns the version to build: the newest stable one. Only when no version is stable is the
 // newest of all of them used, and flagged experimental.
 func (a App) Pick() (version string, experimental bool) {
-	for _, v := range a.Versions { // oldest first
+	vs, experimental := a.candidates()
+	if len(vs) == 0 {
+		return "", false
+	}
+	return vs[len(vs)-1], experimental
+}
+
+// candidates are the versions that may be built, oldest first: the stable ones (or all of them
+// when none is stable), without those that fewer than half as many patches support as the best
+// covered one. A single minor patch naming a newer version must not move the app to a version the
+// rest of its patches do not apply to, while a release that only drops a patch or two still counts.
+func (a App) candidates() (vs []string, experimental bool) {
+	for _, v := range a.Versions {
 		if a.stable[v] {
-			version = v
+			vs = append(vs, v)
 		}
 	}
-	if version == "" && len(a.Versions) > 0 {
-		return a.Versions[len(a.Versions)-1], true
+	if len(vs) == 0 {
+		vs, experimental = a.Versions, len(a.Versions) > 0
 	}
-	return version, false
+	most := 0
+	for _, v := range vs {
+		most = max(most, a.coverage[v])
+	}
+	var out []string
+	for _, v := range vs {
+		if 2*a.coverage[v] >= most {
+			out = append(out, v)
+		}
+	}
+	return out, experimental
+}
+
+// Some apps carry the CPU in their version name (6.23.23+v15.5.0.70-armv7a).
+var (
+	cpuSuffix   = regexp.MustCompile(`(?i)[-_](arm64-v8a|arm64|armv8a?|armeabi-v7a|armv7a?|x86_64|x86)$`)
+	versionCore = regexp.MustCompile(`^\d+(?:\.\d+)*`)
+)
+
+func versionABI(v string) string {
+	m := cpuSuffix.FindStringSubmatch(v)
+	if m == nil {
+		return ""
+	}
+	switch s := strings.ToLower(m[1]); {
+	case strings.HasPrefix(s, "arm64"), strings.HasPrefix(s, "armv8"):
+		return "arm64-v8a"
+	case strings.HasPrefix(s, "arm"):
+		return "armeabi-v7a"
+	default:
+		return s
+	}
+}
+
+// TargetFor is the version to build for a device with these ABIs. It is Target, unless the same
+// release is listed once per CPU: then it is the one for the device's most preferred ABI.
+func (a App) TargetFor(device []string) string {
+	if versionABI(a.Target) == "" {
+		return a.Target
+	}
+	best, bestRank := a.Target, -1
+	vs, _ := a.candidates()
+	for _, v := range vs {
+		cpu := versionABI(v)
+		if cpu == "" || versionCore.FindString(v) != versionCore.FindString(a.Target) {
+			continue
+		}
+		if rank, ok := abi.Rank(map[string]bool{cpu: true}, device); ok && (bestRank < 0 || rank <= bestRank) {
+			best, bestRank = v, rank
+		}
+	}
+	return best
+}
+
+// Targets is every version TargetFor can answer with.
+func (a App) Targets() []string {
+	out := []string{a.Target}
+	if versionABI(a.Target) == "" {
+		return out
+	}
+	vs, _ := a.candidates()
+	for _, v := range vs {
+		if v != a.Target && versionABI(v) != "" && versionCore.FindString(v) == versionCore.FindString(a.Target) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // List is the parsed patches-list.json.
@@ -54,6 +136,16 @@ func (l *List) SetPatches(perPkg map[string][]Patch, universal []Patch) {
 	l.Universal = universal
 	for i := range l.Apps {
 		l.Apps[i].Patches = perPkg[l.Apps[i].Package]
+	}
+}
+
+// SetCoverage records how many default-enabled patches support each version of each app, and
+// picks the targets again with that in mind.
+func (l *List) SetCoverage(perPkg map[string]map[string]int) {
+	for i := range l.Apps {
+		a := &l.Apps[i]
+		a.coverage = perPkg[a.Package]
+		a.Target, a.Experimental = a.Pick()
 	}
 }
 
@@ -91,6 +183,7 @@ func ParseList(data []byte) (*List, error) {
 		stableMark[pkg][v] = true
 	}
 	perPkgPatches := map[string][]Patch{}
+	coverage := map[string]map[string]int{}
 	var universal []Patch
 	for _, p := range f.Patches {
 		perPkg := map[string][]string{}
@@ -115,6 +208,9 @@ func ParseList(data []byte) (*List, error) {
 		}
 		for pkg, vs := range perPkg {
 			versions[pkg] = append(versions[pkg], vs...)
+			if p.Use == nil || *p.Use {
+				countVersions(coverage, pkg, vs)
+			}
 		}
 		if p.Name != "" {
 			info := Patch{Name: p.Name, Description: p.Description, Default: p.Use == nil || *p.Use}
@@ -136,10 +232,25 @@ func ParseList(data []byte) (*List, error) {
 		l.Apps = append(l.Apps, a)
 	}
 	sort.Slice(l.Apps, func(i, j int) bool { return l.Apps[i].Name < l.Apps[j].Name })
+	l.SetCoverage(coverage)
 	for i := range l.Apps {
 		l.byPkg[l.Apps[i].Package] = &l.Apps[i]
 	}
 	return l, nil
+}
+
+// countVersions counts one patch towards each version it names for pkg.
+func countVersions(into map[string]map[string]int, pkg string, vs []string) {
+	if into[pkg] == nil {
+		into[pkg] = map[string]int{}
+	}
+	seen := map[string]bool{}
+	for _, v := range vs {
+		if !seen[v] {
+			seen[v] = true
+			into[pkg][v]++
+		}
+	}
 }
 
 // App returns the app for a package, if the bundle supports it.
