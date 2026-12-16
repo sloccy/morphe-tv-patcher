@@ -344,7 +344,7 @@ function det(key, defaultOpen, forceOpen, attrs, summary, ...kids) {
   const current = () => (key in ui.open ? ui.open[key] : defaultOpen);
   return h("details", Object.assign({ open: forceOpen || current(), ontoggle: ev => {
     if (!forceOpen && ev.target.open !== current()) { ui.open[key] = ev.target.open; saveOpen(); }
-  } }, attrs || {}), h("summary", {}, summary), kids);
+  } }, attrs || {}), h("summary", {}, summary), ...kids);
 }
 
 // ---- devices ----
