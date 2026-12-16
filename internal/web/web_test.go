@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -872,7 +873,7 @@ func TestPatchChoiceIsSavedShownAndValidated(t *testing.T) {
 		t.Errorf("override %+v", ov)
 	}
 	_, body = do(t, srv, "GET", "/api/state", "", nil)
-	if !strings.Contains(body, `"patch_choice":{"`+pkg+`":{"enable":["Suppress Household Prompt"],"disable":[]}}`) {
+	if !strings.Contains(body, `"patch_choice":{"`+pkg+`":{"enable":["Suppress Household Prompt"],"disable":[],"saved_at":`) {
 		t.Errorf("state: %s", body)
 	}
 
@@ -1000,5 +1001,165 @@ func TestWakeSettingsAreValidated(t *testing.T) {
 	}
 	if d := (store.Device{}).WakeSettings(); d.Enabled || !d.Quiet || d.Validate() != nil {
 		t.Errorf("a device nobody has set up must not wake, and keeps the night free: %+v", d)
+	}
+}
+
+const disney = "com.disney.disneyplus"
+
+func kidsPatches(t *testing.T, s *Server) map[string]store.PatchChoice {
+	t.Helper()
+	const id = "kids"
+	for _, set := range s.Store.Settings().Sets {
+		if set.ID == id {
+			return set.Patches
+		}
+	}
+	t.Fatalf("no set %s", id)
+	return nil
+}
+
+func TestASetCanHaveItsOwnPatchesAndGiveThemBack(t *testing.T) {
+	srv, s, _ := setup(t)
+	apps := `"apps":[{"package":"` + disney + `","source":"owner-default"}]`
+	code, resp := do(t, srv, "POST", "/api/sets", `{"name":"Kids",`+apps+`,"patches":{"`+disney+`":{"enable":["Suppress Household Prompt"],"disable":[]}}}`, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, resp)
+	}
+	if c := kidsPatches(t, s)[disney]; len(c.Enable) != 1 || c.SavedAt == 0 {
+		t.Fatalf("%+v", c)
+	}
+	if ov := s.Store.Override(disney); len(ov.Enable) != 0 {
+		t.Fatalf("a set's choice must not touch the default one: %+v", ov)
+	}
+
+	// an edit that says nothing about patches keeps them
+	if code, resp = do(t, srv, "PUT", "/api/sets/kids", `{"name":"Children",`+apps+`}`, nil); code != 200 {
+		t.Fatalf("rename: %d %s", code, resp)
+	}
+	if len(kidsPatches(t, s)) != 1 {
+		t.Fatal("renaming the set dropped its patches")
+	}
+	// null goes back to the default choice
+	if code, resp = do(t, srv, "PUT", "/api/sets/kids", `{"name":"Children",`+apps+`,"patches":{"`+disney+`":null}}`, nil); code != 200 {
+		t.Fatalf("inherit: %d %s", code, resp)
+	}
+	if len(kidsPatches(t, s)) != 0 {
+		t.Fatal("null did not remove the set's choice")
+	}
+	// custom with nothing changed is still custom: the source's defaults, whatever the default choice says
+	if code, resp = do(t, srv, "PUT", "/api/sets/kids", `{"name":"Children",`+apps+`,"patches":{"`+disney+`":{"enable":[],"disable":[]}}}`, nil); code != 200 {
+		t.Fatalf("empty custom: %d %s", code, resp)
+	}
+	if _, ok := kidsPatches(t, s)[disney]; !ok {
+		t.Fatal("an empty custom choice must be kept apart from no choice")
+	}
+	// taking the app out of the set drops its choice
+	if code, resp = do(t, srv, "PUT", "/api/sets/kids", `{"name":"Children","apps":[]}`, nil); code != 200 {
+		t.Fatalf("remove app: %d %s", code, resp)
+	}
+	if len(kidsPatches(t, s)) != 0 {
+		t.Fatal("the choice outlived the app in the set")
+	}
+}
+
+func TestASetsPatchesAreCheckedAgainstItsOwnSource(t *testing.T) {
+	srv, s, fb := setup(t)
+	other, err := s.Store.AddSource("owner/other", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := patches.FromCLI("v1", nil, map[string][]string{disney: {"1.0"}}, nil)
+	l.SetPatches(map[string][]patches.Patch{disney: {{Name: "Only in other", Default: true}}}, nil)
+	fb.lists[other.ID] = l
+	body := func(src, patch string) string {
+		return `{"name":"X","apps":[{"package":"` + disney + `","source":"` + src + `"}],"patches":{"` + disney + `":{"enable":[],"disable":["` + patch + `"]}}}`
+	}
+	if code, resp := do(t, srv, "POST", "/api/sets", body(defSrc, "Only in other"), nil); code != 400 || !strings.Contains(resp, "unknown patch") {
+		t.Fatalf("a patch from another source was accepted: %d %s", code, resp)
+	}
+	if len(s.Store.Settings().Sets) != 0 {
+		t.Fatal("a refused save created the set")
+	}
+	if code, resp := do(t, srv, "POST", "/api/sets", body(other.ID, "Only in other"), nil); code != 201 {
+		t.Fatalf("%d %s", code, resp)
+	}
+	for name, b := range map[string]string{
+		"app not in the set": `{"name":"Y","apps":[],"patches":{"` + disney + `":{"enable":[],"disable":[]}}}`,
+		"on and off":         `{"name":"Y","apps":[{"package":"` + disney + `","source":"` + other.ID + `"}],"patches":{"` + disney + `":{"enable":["Only in other"],"disable":["Only in other"]}}}`,
+	} {
+		if code, resp := do(t, srv, "POST", "/api/sets", b, nil); code != 400 {
+			t.Errorf("%s: %d %s", name, code, resp)
+		}
+	}
+}
+
+func TestStateSaysWhosePatchesATVGets(t *testing.T) {
+	srv, s, _ := setup(t)
+	d, _ := s.Store.AddDevice("TV", "10.0.0.5")
+	apps := []store.AppChoice{{Package: disney, Source: defSrc}}
+	if _, err := s.Store.AddSetPatches("Kids", apps, []string{d.ID}, map[string]*store.PatchChoice{disney: {Enable: []string{"Suppress Household Prompt"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.AddSet("Living room", apps, []string{d.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_, body := do(t, srv, "GET", "/api/state", "", nil)
+	if !strings.Contains(body, `"via":"set:kids","patches_from":"kids","also_in":["living-room"]`) {
+		t.Fatalf("state: %s", body)
+	}
+}
+
+func TestPlanShowsAChangedPatchChoice(t *testing.T) {
+	srv, s, fb := setup(t)
+	d, _ := s.Store.AddDevice("TV", "10.0.0.5")
+	_ = s.Store.SetApps(d.ID, []store.AppChoice{{Package: disney, Source: defSrc}})
+	e, _, _ := s.Store.NewEnrollment("TV", "TV", "10.0.0.5", nil, 34, time.Now())
+	if _, err := s.Store.ApproveEnrollment(e.ID, e.Code, d.ID, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := fb.lists[defSrc].App(disney)
+	fb.status.Sources = []runner.SourceStatus{{ID: defSrc, Tag: "v1"}}
+	_ = s.Store.SetInstall(d.ID, disney, store.Install{APKVersion: app.Target, PatchesVersion: "v1", PatchSource: defSrc})
+	_ = s.Store.SetDesired(d.ID, disney, store.Desired{APKVersion: app.Target, PatchesVersion: "v1", PatchSource: defSrc})
+	if _, body := do(t, srv, "GET", "/api/state", "", nil); !strings.Contains(body, `"kind":"current"`) {
+		t.Fatalf("before: %s", body)
+	}
+	_ = s.Store.SetPatchChoice(disney, []string{"Suppress Household Prompt"}, nil)
+	if _, body := do(t, srv, "GET", "/api/state", "", nil); !strings.Contains(body, `"kind":"choice"`) {
+		t.Fatalf("after: %s", body)
+	}
+}
+
+func TestKeystoreReminderStaysUntilDismissedAndComesBackForANewKey(t *testing.T) {
+	srv, s, _ := setup(t)
+	s.Keystore = filepath.Join(t.TempDir(), "morphe.keystore")
+	has := func() bool {
+		_, body := do(t, srv, "GET", "/api/state", "", nil)
+		return strings.Contains(body, `"keystore":{"created":`)
+	}
+	if has() {
+		t.Fatal("a reminder about a keystore that does not exist")
+	}
+	if code, _ := do(t, srv, "POST", "/api/keystore/ack", "{}", nil); code != 404 {
+		t.Fatalf("ack with no keystore: %d", code)
+	}
+	if err := os.WriteFile(s.Keystore, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !has() {
+		t.Fatal("no reminder")
+	}
+	if code, _ := do(t, srv, "POST", "/api/keystore/ack", "{}", nil); code != 200 {
+		t.Fatalf("ack: %d", code)
+	}
+	if has() {
+		t.Fatal("still reminding after it was dismissed")
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(s.Keystore, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if !has() {
+		t.Fatal("a new keystore must be reminded about")
 	}
 }

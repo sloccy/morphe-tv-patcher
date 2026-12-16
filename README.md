@@ -267,8 +267,10 @@ Each TV pairs once through its app, which also reports its CPU (the card shows "
 "32-bit · armeabi-v7a, armeabi"). Every TV is checked and updated on its own.
 
 To give the same apps to several TVs, create an **app set** (a name plus apps, each with its patch
-repository) and tick the TVs that use it, either under App sets ("Used by") or on a TV's card. Edit the
-set once and every TV using it follows on its next run. A TV can use several sets and also have its own
+repository) and tick the TVs that use it, either in the set's editor (**TVs** tab) or on a TV's card. Edit the
+set once and every TV using it follows on its next run. A set can also have **its own patches** for any of
+its apps (the **Patches** tab); apps it has no choice for get the app's default patches. When two of a TV's
+sets contain the same app, the first one wins, and the TV's card says which. A TV can use several sets and also have its own
 extra apps (those win if they clash); apps that come from a set show locked with "from <set>". "Make a
 set from these apps" turns a TV you have already configured into a set.
 
@@ -279,6 +281,20 @@ has 32-bit builds and a TV runs arm64 only, the save is rejected with that reaso
 When something cannot be checked (a TV that has never been reached, or APKMirror not answering) the save
 goes through, the page says what was not checked, and a mismatch then appears as the usual "no build for
 this CPU" message on that TV. Dropping an app from a set never uninstalls it.
+
+## Which patches an app gets
+
+Under **Default patches**, **Edit** an app to switch optional patches on or default ones off, for every TV
+except those that get the app from a set with its own patches. Only your differences from the patch
+repository's defaults are saved, so as the repository changes:
+
+- a new patch that is on by default is switched on by itself; a new optional one stays off (the editor marks both **new**);
+- a patch that disappears is hidden and no longer passed to Morphe;
+- a patch the repository turns into a default, or demotes to optional, follows it unless your saved choice says otherwise, and is marked in the editor;
+- an app whose patches you never touched follows the repository exactly;
+- if an optional patch you switched on fails to apply, the app is built without it and you get one message; it is tried again with the next release.
+
+Changing patches (the default ones or a set's) rebuilds the app on the next run.
 
 ## More patch repositories
 
@@ -365,7 +381,8 @@ cryptographically and files are refused; `ALLOW_UNVERIFIED_SIGNATURES=true` acce
 (certificates are still compared), for runs outside the image.
 
 Temporary download failures alert on Telegram only after 3 cycles in a row (then once, until it has worked again); a
-wrong signature or a phone build alerts at once; a message follows when it recovers.
+wrong signature or a phone build alerts at once. A patching failure also alerts once, until that build has worked again,
+and an app its patch repository stops supporting is reported once after 3 cycles.
 
 ## Configuration (environment)
 
@@ -381,6 +398,7 @@ wrong signature or a phone build alerts at once; a message follows when it recov
 | `AGENT_INTERVAL` | `1h` | how often the TV app asks the server for work (min 15m; the TV can override it) |
 | `AGENT_UPDATE_COOLDOWN` | `24h` | a TV takes a new set of app updates at most this often, so a source that releases daily does not keep restarting its apps (`0` = none; Run now and Check now ignore it) |
 | `AGENT_ALERT_AFTER` | `26h` | a TV running the app that has not checked in for this long gets a message (`0` = never) |
+| `AGENT_STALE_AFTER` | `168h` | a TV that has been told to take an update and has not installed it for this long gets one message (`0` = never) |
 | `TVAGENT_APK` | `/opt/tvagent/tvagent.apk` | the TV app the image carries, served at `/agent.apk` |
 | `PATCHES_REPO` / `PATCHES_PRERELEASE` | `ajstrick81/morphe-androidtv-patches` / `false` | seeds the patch sources on the first run only |
 | `PATCH_SOURCES_ALLOWED_OWNERS` | | limit repositories added from the page to these GitHub owners |
@@ -391,7 +409,7 @@ wrong signature or a phone build alerts at once; a message follows when it recov
 
 `/data/state/settings.json` holds your patch sources, devices and apps (edited by the page) plus optional per-app
 `overrides`: `apkmirror` (publisher/app path), `sources`, `signer_sha256`, `enable`/`disable` (Morphe
-patch names), `options_file`, `allow_uninstall`. `enable`/`disable` are set from the **App patches** section of
+patch names), `options_file`, `allow_uninstall`. `enable`/`disable` are set from the **Default patches** section of
 the page, which lists every patch an app has and which are on by default (a patch that is off by default, such as
 Disney+'s *Suppress Household Prompt*, only goes into the app once you turn it on there). The rest is edited by hand.
 

@@ -78,11 +78,28 @@
   .stepline { margin-top: 8px; font-size: 13px; color: var(--accent); }
   .reachline { margin-top: 8px; font-size: 13px; color: var(--muted); }
   .reachline.bad { color: var(--bad, #c0392b); }
+  .item { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .item:first-child { border-top: 0; padding-top: 2px; }
+  .item .note-block { margin-top: 6px; }
+  .chip.new { color: var(--accent); }
+  dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); }
+  dialog[open] { display: flex; flex-direction: column; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  .modal-head, .modal-foot { padding: 12px 16px; }
+  .modal-head { border-bottom: 1px solid var(--line); }
+  .modal-foot { border-top: 1px solid var(--line); }
+  .modal-foot .note-block { margin: 0 0 8px; }
+  .modal-body { padding: 12px 16px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+  .tabs { display: flex; gap: 4px; margin-top: 10px; }
+  .tabs button { border-color: transparent; background: none; color: var(--muted); }
+  .tabs button[aria-selected=true] { background: var(--chip); color: var(--text); }
+  .patchapp + .patchapp { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 </style>
 </head>
 <body>
 <main>
   <div id="app"></div>
+  <dialog id="modal"></dialog>
   <details class="card sec" id="logbox">
     <summary>Log</summary>
     <pre id="log">(open to load)</pre>
@@ -96,11 +113,15 @@
 // server: the last /api/state. drafts: edits not saved yet, kept only while they differ from the
 // server. fields: every typed value, so a redraw never loses it. messages: one line per scope.
 let server = null;
-const drafts = { dev: {}, set: {}, patches: {} };   // dev[id] = {apps?: Map, sets?: Set}; set[id|"__new"] = {name, apps: Map, devices: Set}
+// dev[id] = {apps?: Map, sets?: Set}. modal = the open editor, or null:
+//   {kind: "set", id (null = a new set), tab, name, apps: Map, devices: Set, patches: {pkg: Set of names that are on | null for "use the default"}, start}
+//   {kind: "patches", pkg, checked: Set, start}
+// start is what the editor held when it opened, to tell whether anything was changed.
+const drafts = { dev: {}, modal: null };
 const fields = {};                     // input id -> string | boolean
 const messages = {};                   // scope -> {kind: progress|ok|error|info, text, problems, unchecked, at}
 const busy = new Set();                // keys of actions still running
-const ui = { open: loadOpen(), mkset: {}, creatingSet: false };
+const ui = { open: loadOpen(), mkset: {} };
 let focusId = null;                    // element to focus after the next draw
 let stamp = 0, lastText = "", seq = 0, applied = 0, fails = 0, pageBroken = false, pollTimer = null;
 
@@ -120,7 +141,7 @@ function h(tag, attrs, ...kids) {
     else if (v === true) el.setAttribute(k, "");
     else if (v !== false && v != null) el.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid);
   return el;
 }
 
@@ -150,6 +171,7 @@ const choiceMap = list => new Map((list || []).map(c => [c.package, c.source]));
 const sourceById = id => (server.sources || []).find(s => s.id === id);
 const setById = id => (server.sets || []).find(x => x.id === id);
 const deviceById = id => (server.devices || []).find(x => x.id === id);
+const appByPkg = pkg => (server.apps || []).find(a => a.package === pkg);
 
 // ---- messages: one line per scope, replaced by the next action in that scope ----
 function say(scope, kind, text, extra) {
@@ -203,15 +225,6 @@ function editDevice(dev, key, value) {
   render();
 }
 
-function setView(st) {
-  return drafts.set[st.id] || { name: st.name, apps: choiceMap(st.apps), devices: new Set(st.devices || []) };
-}
-function editSet(st, change) {
-  const d = drafts.set[st.id] || (drafts.set[st.id] = setView(st));
-  change(d);
-  render();
-}
-
 // after each load: forget drafts and messages for things that are gone, and drafts that match the server again
 function prune() {
   for (const id of Object.keys(drafts.dev)) {
@@ -222,20 +235,11 @@ function prune() {
     if (d.sets && setEq(d.sets, new Set(dev.sets || []))) delete d.sets;
     if (!d.apps && !d.sets) delete drafts.dev[id];
   }
-  for (const id of Object.keys(drafts.set)) {
-    if (id === "__new") continue;
-    const st = setById(id);
-    if (!st) { delete drafts.set[id]; continue; }
-    const d = drafts.set[id];
-    if (d.name === st.name && mapEq(d.apps, choiceMap(st.apps)) && setEq(d.devices, new Set(st.devices || []))) delete drafts.set[id];
-  }
-  for (const pkg of Object.keys(drafts.patches)) {
-    const app = (server.apps || []).find(a => a.package === pkg);
-    if (!app || setEq(drafts.patches[pkg], patchesChecked(pkg, allPatchesFor(app)))) delete drafts.patches[pkg];
-  }
+  const m = drafts.modal;
+  if (m && !busy.has("modal") && (m.kind === "set" ? m.id && !setById(m.id) : !appByPkg(m.pkg))) drafts.modal = null;
   for (const scope of Object.keys(messages)) {
     const [kind, id] = scope.split(":");
-    if ((kind === "device" && !deviceById(id)) || (kind === "set" && id !== "__new" && !setById(id))) delete messages[scope];
+    if ((kind === "device" && !deviceById(id)) || (kind === "set" && !setById(id))) delete messages[scope];
   }
 }
 
@@ -301,9 +305,10 @@ function pickSource(app, wanted) {
 }
 function planChip(p) {
   const text = { current: "up to date", update: "update to " + p.target, new: "new install", patches: "new patches",
-    rollback: "goes back to " + p.target, blocked: "blocked" }[p.kind];
+    choice: "new patch choice", rollback: "goes back to " + p.target, blocked: "blocked" }[p.kind];
   const title = { current: "Nothing to do on the next run", update: "The next run installs this version", new: "The next run installs it",
     patches: "Newer patches exist. The next run rebuilds it and reinstalls it only if the patched app changed. Code the patches share between apps counts, even when the change was meant for another app",
+    choice: "Its patches were changed. The next run rebuilds it",
     rollback: "The installed app is newer, so the next run uninstalls it first (you log in again)",
     blocked: "The installed app is newer and uninstalling is turned off for it" }[p.kind];
   return text ? h("span", { class: "chip" + (p.kind === "rollback" || p.kind === "blocked" ? " warn" : ""), title }, text) : null;
@@ -356,6 +361,24 @@ function appsSummary(dev) {
   const parts = Object.entries(bySet).map(([n, c]) => c + " from " + n);
   if (own) parts.push(own + " extra");
   return h("span", {}, h("strong", {}, "Apps: " + eff.length), parts.length ? " (" + parts.join(", ") + ")" : " (none chosen yet)");
+}
+
+// Which patches each of a TV's apps gets, and which set won when several have the app.
+function patchesFrom(dev) {
+  const eff = dev.effective || [];
+  if (!eff.length) return null;
+  const setName = id => (setById(id) || {}).name || "a set";
+  const rows = eff.map(e => {
+    const app = appByPkg(e.package);
+    let text = e.patches_from ? "patches from the set “" + setName(e.patches_from) + "”"
+      : (server.patch_choice || {})[e.package] ? "default patches (changed by you)" : "default patches";
+    if ((e.also_in || []).length) {
+      const won = e.via.startsWith("set:") ? "“" + setName(e.via.slice(4)) + "” comes first" : "this TV’s own choice comes first";
+      text += " · also in " + e.also_in.map(id => "“" + setName(id) + "”").join(", ") + "; " + won;
+    }
+    return h("li", {}, (app ? app.name : e.package) + ": " + text);
+  });
+  return det("from:" + dev.id, false, false, { class: "sub-details" }, "Patches on this TV", h("ul", { class: "list" }, rows));
 }
 
 // The app on the TV: when it last checked in, what it said, and what needs somebody at the TV.
@@ -551,6 +574,7 @@ function deviceCard(dev) {
         h("button", { class: "primary", id: "mkgo-" + dev.id, disabled: busy.has("mk-" + dev.id), onclick: () => doMakeSet(dev) }, "Create set"),
         h("button", { id: "mkcancel-" + dev.id, onclick: () => { ui.mkset[dev.id] = false; render(); } }, "Cancel"),
         h("span", { class: "sub" }, "The apps ticked for this TV move into the new set.")) : null),
+    patchesFrom(dev),
     last.length ? det("last:" + dev.id, failed > 0, false, { class: "sub-details" },
       h("span", {}, h("strong", {}, "Last run: "), failed ? plural(last.length - failed, "ok", "ok") + ", " + failed + " failed" : plural(last.length, "result", "results") + ", all ok"),
       h("ul", { class: "list" }, last.map(r => h("li", { class: r.ok ? "ok" : "bad" }, r.message)))) : null,
@@ -599,154 +623,292 @@ async function doRemove(dev) {
   await act({ key: "rm-" + dev.id, scope: "device:" + dev.id, run: () => api("DELETE", "/api/devices/" + encodeURIComponent(dev.id)) });
 }
 
-// ---- app sets ----
-function setEditor(st, isNew) {
-  const scope = "set:" + st.id;
-  const d = setView(st);
-  const dirty = isNew || !!drafts.set[st.id];
-  const saving = busy.has("set-" + st.id);
-  const devices = server.devices || [];
-  return h("div", { class: "stack gap-top" },
-    h("div", { class: "row" },
-      h("input", { type: "text", id: "sn-" + st.id, "aria-label": "Set name", value: d.name, maxlength: 60, placeholder: "Set name (Streaming)", style: "min-width:200px",
-        oninput: ev => editSet(st, x => { x.name = ev.target.value; }) }),
-      h("span", { class: "grow" }),
-      isNew ? h("button", { id: "cancel-new", onclick: () => { delete drafts.set.__new; ui.creatingSet = false; delete messages["set:__new"]; render(); } }, "Cancel")
-            : h("button", { class: "danger", id: "delset-" + st.id, disabled: busy.has("rmset-" + st.id), onclick: () => doRemoveSet(st) }, "Delete set")),
-    h("div", {},
-      h("div", { class: "sub" }, "Used by"),
-      h("div", { class: "checks" }, devices.length ? devices.map(dv => h("label", {},
-        h("input", { type: "checkbox", id: "su-" + st.id + "-" + dv.id, checked: d.devices.has(dv.id), onchange: ev => editSet(st, x => { ev.target.checked ? x.devices.add(dv.id) : x.devices.delete(dv.id); }) }),
-        " " + dv.name)) : h("span", { class: "sub" }, "Add a device first"))),
-    appGrid("s-" + st.id, d.apps, null, null, m => editSet(st, x => { x.apps = m; })),
-    h("div", { class: "row" },
-      h("button", { class: "primary", id: "saveset-" + st.id, disabled: !dirty || saving, onclick: () => doSaveSet(st, isNew) }, saving ? "Saving… (checking CPUs)" : (isNew ? "Create set" : "Save set")),
-      h("span", { class: "sub" }, "Saving pushes the apps to every TV ticked above on its next run.")),
-    msgLine(scope));
+// ---- patch checklists, shared by the default patches and a set's own ----
+function mergeByName(lists) {
+  const m = new Map();
+  for (const list of lists) for (const p of list || []) if (!m.has(p.name)) m.set(p.name, p);
+  return [...m.values()];
+}
+// What an app can be patched with: {own, all}. With a source id, what that source has; without
+// one, everything any source has for it (that is what the default choice covers).
+function patchList(app, srcId) {
+  const srcs = srcId ? app.sources.filter(s => s.id === srcId) : app.sources;
+  const own = mergeByName(srcs.map(s => s.patches));
+  const univ = mergeByName(srcId ? [(server.universal || {})[srcId]] : Object.values(server.universal || {}));
+  const names = new Set(own.map(p => p.name));
+  return { own, all: own.concat(univ.filter(p => !names.has(p.name))) };
+}
+const noChoice = { enable: [], disable: [] };
+const defaultChoice = pkg => (server.patch_choice || {})[pkg] || noChoice;
+function checkedFor(choice, all) {
+  const on = new Set();
+  for (const p of all) if ((p.default && !(choice.disable || []).includes(p.name)) || (choice.enable || []).includes(p.name)) on.add(p.name);
+  return on;
+}
+const diffFor = (checked, all) => ({
+  enable: all.filter(p => !p.default && checked.has(p.name)).map(p => p.name),
+  disable: all.filter(p => p.default && !checked.has(p.name)).map(p => p.name),
+});
+function firstSeen(app, srcId, name) {
+  const fs = server.first_seen || {};
+  let t = 0;
+  for (const s of srcId ? [srcId] : app.sources.map(s => s.id)) {
+    const by = fs[s] || {};
+    t = Math.max(t, (by[app.package] || {})[name] || 0, (by["*"] || {})[name] || 0);
+  }
+  return t;
+}
+// saved is the choice as it is on the server, which is what "new" and "by default now" are measured against.
+function patchChecklist(prefix, app, srcId, saved, checked, onChange) {
+  const { own, all } = patchList(app, srcId);
+  if (!all.length) return h("div", { class: "sub gap-top" }, "This patch source does not list any patches for " + app.name + ".");
+  const badges = p => {
+    const out = [];
+    if (!p.default) out.push(["chip warn", "optional", "Off unless you switch it on"]);
+    if (saved.saved_at && firstSeen(app, srcId, p.name) > saved.saved_at) out.push(["chip new", "new", "Added by the patch source after you last saved these patches"]);
+    if (p.default && (saved.enable || []).includes(p.name)) out.push(["chip new", "on by default now", "You switched this on; the patch source has since made it a default"]);
+    if (!p.default && (saved.disable || []).includes(p.name)) out.push(["chip new", "off by default now", "You had switched this off; the patch source has since made it optional"]);
+    return out.map(([cls, text, title]) => [" ", h("span", { class: cls, title }, text)]);
+  };
+  const row = p => {
+    const id = prefix + "-" + all.indexOf(p);
+    return h("div", { class: "app" },
+      h("input", { type: "checkbox", id, "data-patch": p.name, checked: checked.has(p.name), onchange: ev => {
+        const next = new Set(checked);
+        ev.target.checked ? next.add(p.name) : next.delete(p.name);
+        onChange(next);
+      } }),
+      h("span", { class: "grow" },
+        h("label", { for: id }, p.name, badges(p)),
+        p.description ? h("span", { class: "meta" }, p.description) : null));
+  };
+  const names = new Set(all.map(p => p.name));
+  const gone = [...(saved.enable || []), ...(saved.disable || [])].filter(n => !names.has(n));
+  const univ = all.slice(own.length);
+  return [
+    h("div", { class: "apps" }, own.map(row)),
+    univ.length ? det(prefix + ":univ", false, univ.some(p => checked.has(p.name)), { class: "sub-details" },
+      "Patches for any app (" + univ.length + ")", h("div", { class: "apps" }, univ.map(row))) : null,
+    gone.length ? h("div", { class: "sub gap-top" }, gone.length === 1 ? "1 patch you had changed no longer exists (hidden)." : gone.length + " patches you had changed no longer exist (hidden).") : null,
+  ];
 }
 
+// ---- the editor pop-up ----
+function modalSnapshot(m) {
+  if (m.kind === "patches") return JSON.stringify([...m.checked].sort());
+  return JSON.stringify([m.name, [...m.apps].sort(), [...m.devices].sort(),
+    Object.keys(m.patches).sort().map(k => [k, m.patches[k] && [...m.patches[k]].sort()])]);
+}
+function openSet(st) {
+  const m = { kind: "set", id: st ? st.id : null, tab: "apps", name: st ? st.name : "", apps: choiceMap(st && st.apps), devices: new Set((st && st.devices) || []), patches: {} };
+  m.start = modalSnapshot(m);
+  drafts.modal = m;
+  delete messages.modal;
+  focusId = st ? "tab-apps" : "set-name";
+  render();
+}
+function openPatches(app) {
+  const m = { kind: "patches", pkg: app.package, checked: checkedFor(defaultChoice(app.package), patchList(app).all) };
+  m.start = modalSnapshot(m);
+  drafts.modal = m;
+  delete messages.modal;
+  render();
+}
+const modalDirty = () => !!drafts.modal && modalSnapshot(drafts.modal) !== drafts.modal.start;
+function closeModal() {
+  if (busy.has("modal")) return;
+  if (modalDirty() && !confirm("Discard your changes?")) return;
+  drafts.modal = null;
+  delete messages.modal;
+  render();
+}
+function editModal(change) { change(drafts.modal); render(); }
+
+function setAppsTab(m) {
+  // apps the set has that cannot be shown as a normal row: their source is gone, or no source has them
+  const broken = [...m.apps].filter(([pkg, src]) => (server.sources || []).every(s => s.id !== src) || !appByPkg(pkg));
+  return [
+    broken.map(([pkg, src]) => {
+      const app = appByPkg(pkg);
+      return h("div", { class: "note-block error" },
+        h("div", { class: "row" },
+          h("span", { class: "grow" }, (app ? app.name : pkg) + (sourceById(src) ? ": no patch source offers this app right now." : ": the patch source it used was removed.")),
+          app ? h("button", { onclick: () => editModal(x => { x.apps.set(pkg, pickSource(app)); delete x.patches[pkg]; }) }, "Use " + ((sourceById(pickSource(app)) || {}).repo || "another source")) : null,
+          h("button", { onclick: () => editModal(x => { x.apps.delete(pkg); delete x.patches[pkg]; }) }, "Remove from set")));
+    }),
+    appGrid("sa", m.apps, null, null, apps => editModal(x => {
+      for (const pkg of Object.keys(x.patches)) if (apps.get(pkg) !== x.apps.get(pkg)) delete x.patches[pkg];
+      x.apps = apps;
+    })),
+  ];
+}
+function setTVsTab(m) {
+  const devices = server.devices || [];
+  return [
+    h("div", { class: "sub" }, "Every TV ticked here gets this set’s apps on its next run."),
+    h("div", { class: "checks gap-top" }, devices.length ? devices.map(dv => h("label", {},
+      h("input", { type: "checkbox", id: "su-" + dv.id, checked: m.devices.has(dv.id), onchange: ev => editModal(x => { ev.target.checked ? x.devices.add(dv.id) : x.devices.delete(dv.id); }) }),
+      " " + dv.name)) : h("span", { class: "sub" }, "Add a device first")),
+  ];
+}
+function setPatchesTab(m) {
+  if (!m.apps.size) return h("div", { class: "sub" }, "Tick some apps first. Their patches show up here.");
+  const stored = ((m.id && setById(m.id)) || {}).patches || {};
+  const apps = [...m.apps].map(([pkg, src]) => ({ app: appByPkg(pkg), src })).filter(x => x.app && x.app.sources.some(s => s.id === x.src))
+    .sort((a, b) => a.app.name.localeCompare(b.app.name));
+  return apps.map(({ app, src }) => {
+    const pkg = app.package, all = patchList(app, src).all;
+    const edited = m.patches[pkg];
+    const custom = edited === undefined ? pkg in stored : edited !== null;
+    const checked = edited || (pkg in stored ? checkedFor(stored[pkg], all) : checkedFor(defaultChoice(pkg), all));
+    const mode = (value, text) => h("label", { class: "row tight" },
+      h("input", { type: "radio", name: "pm-" + pkg, id: "pm-" + value + "-" + pkg, checked: custom === (value === "custom"), onchange: () => editModal(x => {
+        if ((value === "custom") === (pkg in stored)) delete x.patches[pkg];
+        else x.patches[pkg] = value === "custom" ? checkedFor(defaultChoice(pkg), all) : null;
+      }) }), text);
+    return h("div", { class: "patchapp", "data-app": pkg },
+      h("strong", {}, app.name),
+      h("div", { class: "checks" }, mode("default", "Use the default patches"), mode("custom", "Choose for this set")),
+      custom ? patchChecklist("sp-" + pkg, app, src, edited ? noChoice : stored[pkg], checked, next => editModal(x => {
+        if (pkg in stored && setEq(next, checkedFor(stored[pkg], all))) delete x.patches[pkg]; else x.patches[pkg] = next;
+      })) : h("div", { class: "sub" }, plural(patchList(app, src).own.filter(p => checked.has(p.name)).length, "patch", "patches") + " on, the same as under Default patches."));
+  });
+}
+
+function modalContent() {
+  const m = drafts.modal, saving = busy.has("modal");
+  let title, body, tabs = null, extra = null, canSave;
+  if (m.kind === "patches") {
+    const app = appByPkg(m.pkg);
+    title = app.name + ": default patches";
+    body = [
+      h("div", { class: "sub" }, "These go into " + app.name + " on every TV, unless the app set a TV gets it from has its own patches. Patches the source adds later as defaults switch on by themselves."),
+      patchChecklist("dp", app, null, defaultChoice(m.pkg), m.checked, next => editModal(x => { x.checked = next; })),
+    ];
+    extra = h("button", { id: "modal-reset", disabled: saving, onclick: () => editModal(x => { x.checked = checkedFor(noChoice, patchList(app).all); }) }, "Reset to defaults");
+    canSave = modalDirty();
+  } else {
+    title = m.id ? "Edit app set" : "New app set";
+    const tab = (id, text) => h("button", { type: "button", role: "tab", id: "tab-" + id, "aria-selected": String(m.tab === id), onclick: () => editModal(x => { x.tab = id; }) }, text);
+    tabs = [
+      h("input", { type: "text", id: "set-name", "aria-label": "Set name", value: m.name, maxlength: 60, placeholder: "Set name (Streaming)", class: "gap-top", style: "width:100%",
+        oninput: ev => editModal(x => { x.name = ev.target.value; }) }),
+      h("div", { class: "tabs", role: "tablist" }, tab("apps", "Apps (" + m.apps.size + ")"), tab("tvs", "TVs (" + m.devices.size + ")"), tab("patches", "Patches")),
+    ];
+    body = m.tab === "tvs" ? setTVsTab(m) : m.tab === "patches" ? setPatchesTab(m) : setAppsTab(m);
+    if (m.id) extra = h("button", { class: "danger", id: "modal-delete", disabled: saving, onclick: () => doRemoveSet(setById(m.id)) }, "Delete set");
+    canSave = !m.id || modalDirty();
+  }
+  return [
+    h("div", { class: "modal-head" },
+      h("div", { class: "row" }, h("h2", { class: "grow" }, title), h("button", { class: "x", type: "button", id: "modal-x", "aria-label": "Close", onclick: closeModal }, "×")),
+      tabs),
+    h("div", { class: "modal-body" }, body),
+    h("div", { class: "modal-foot" },
+      msgLine("modal"),
+      h("div", { class: "row" },
+        extra, h("span", { class: "grow" }),
+        h("button", { id: "modal-cancel", disabled: saving, onclick: closeModal }, "Cancel"),
+        h("button", { class: "primary", id: "modal-save", disabled: !canSave || saving, onclick: m.kind === "set" ? doSaveSet : doSavePatches }, saving ? (m.kind === "set" ? "Saving… (checking CPUs)" : "Saving…") : (m.kind === "set" && !m.id ? "Create set" : "Save")))),
+  ];
+}
+
+// Saving from the pop-up: an error stays in it with everything as typed; success closes it and reports on the page.
+async function saveModal(scope, run, ok) {
+  if (busy.has("modal")) return;
+  busy.add("modal");
+  say("modal", "progress", "Saving…");
+  safeRender();
+  try {
+    const r = await run();
+    drafts.modal = null;
+    delete messages.modal;
+    say(scope, "ok", ok, { unchecked: r && r.unchecked });
+  } catch (e) {
+    say("modal", "error", e.message, e.data);
+  } finally {
+    busy.delete("modal");
+    await load(true);
+  }
+}
+
+// ---- app sets ----
 function setsSection() {
   const sets = server.sets || [];
   return h("section", { class: "sec" },
     h("div", { class: "row sec-head" },
       h("h2", { class: "grow" }, "App sets"),
-      ui.creatingSet ? null : h("button", { id: "newset", onclick: () => { ui.creatingSet = true; drafts.set.__new = { name: "", apps: new Map(), devices: new Set() }; focusId = "sn-__new"; render(); } }, "New set")),
-    h("div", { class: "sub" }, "Pick apps once, then give the set to several TVs. A TV that cannot run an app in a set is refused when you save, with the reason."),
+      h("button", { id: "newset", onclick: () => openSet(null) }, "New set")),
+    h("div", { class: "sub" }, "Pick apps once, then give the set to several TVs. A set can have its own patches."),
     h("div", { class: "card gap-top" },
-      ui.creatingSet ? setEditor({ id: "__new", name: "", apps: [], devices: [] }, true) : null,
       sets.map(st => {
         const users = (st.devices || []).map(id => (deviceById(id) || {}).name).filter(Boolean);
-        const d = drafts.set[st.id];
-        return det("set:" + st.id, false, !!d || busy.has("set-" + st.id) || (messages["set:" + st.id] && messages["set:" + st.id].kind === "error"), { class: "set" },
-          h("span", {}, h("strong", {}, st.name), " · " + plural((st.apps || []).length, "app", "apps") + " · " + (users.length ? "used by " + users.join(", ") : "not used by any TV yet")),
-          setEditor(st, false));
+        const apps = st.apps || [];
+        const nameOf = pkg => (appByPkg(pkg) || {}).name || pkg;
+        const custom = Object.keys(st.patches || {}).map(nameOf).sort();
+        const orphaned = apps.filter(c => !sourceById(c.source)).map(c => nameOf(c.package));
+        return h("div", { class: "item", "data-set": st.id },
+          h("div", { class: "grow" },
+            h("strong", {}, st.name),
+            h("span", { class: "meta" }, (apps.length ? apps.map(c => nameOf(c.package)).join(", ") : "no apps") + " · " + (users.length ? "used by " + users.join(", ") : "not used by any TV yet")),
+            custom.length ? h("span", { class: "meta" }, "Own patches for " + custom.join(", ")) : null,
+            orphaned.length ? h("span", { class: "meta", style: "color:var(--bad)" }, "Patch source removed for " + orphaned.join(", ") + ". Edit the set to fix it.") : null,
+            msgLine("set:" + st.id)),
+          h("button", { id: "editset-" + st.id, "aria-label": "Edit " + st.name, onclick: () => openSet(st) }, "Edit"));
       }),
-      !sets.length && !ui.creatingSet ? h("div", { class: "sub" }, "No sets yet.") : null));
+      !sets.length ? h("div", { class: "sub" }, "No sets yet.") : null,
+      msgLine("sets")));
 }
 
-async function doSaveSet(st, isNew) {
-  const d = setView(st);
-  const body = { name: d.name, apps: toChoices(d.apps), devices: [...d.devices] };
-  await act({ key: "set-" + st.id, scope: "set:" + st.id, progress: "Saving… (checking each TV can run these apps)", run: async () => {
-    const r = isNew ? await api("POST", "/api/sets", body) : await api("PUT", "/api/sets/" + encodeURIComponent(st.id), body);
-    delete drafts.set[st.id];
-    if (isNew) { ui.creatingSet = false; delete messages["set:__new"]; }
-    return r;
-  }, ok: isNew ? "Created." : "Saved." });
+async function doSaveSet() {
+  const m = drafts.modal;
+  if (!m.name.trim()) { say("modal", "error", "Give the set a name."); focusId = "set-name"; render(); return; }
+  const patches = {};
+  for (const [pkg, v] of Object.entries(m.patches)) {
+    const app = appByPkg(pkg);
+    if (!app || !m.apps.has(pkg)) continue;
+    patches[pkg] = v && diffFor(v, patchList(app, m.apps.get(pkg)).all);
+  }
+  const body = { name: m.name, apps: toChoices(m.apps), devices: [...m.devices], patches };
+  await saveModal(m.id ? "set:" + m.id : "sets",
+    () => m.id ? api("PUT", "/api/sets/" + encodeURIComponent(m.id), body) : api("POST", "/api/sets", body),
+    m.id ? "Saved. Changes reach the TVs on their next run." : "Created “" + m.name.trim() + "”.");
 }
 
 async function doRemoveSet(st) {
   const users = (st.devices || []).map(id => (deviceById(id) || {}).name).filter(Boolean);
   if (!confirm("Delete the set “" + st.name + "”?" + (users.length ? " It is used by " + users.join(", ") + ". Their apps from this set are no longer kept up to date (nothing is uninstalled)." : ""))) return;
-  await act({ key: "rmset-" + st.id, scope: "set:" + st.id, run: () => api("DELETE", "/api/sets/" + encodeURIComponent(st.id)) });
+  await saveModal("sets", () => api("DELETE", "/api/sets/" + encodeURIComponent(st.id)), "Deleted “" + st.name + "”.");
 }
 
-// ---- app patches ----
-// The patches an app has: its own (merged by name across the sources it is in), then the ones that fit any app.
-function ownPatches(app) {
-  const m = new Map();
-  for (const src of app.sources) for (const p of src.patches || []) if (!m.has(p.name)) m.set(p.name, p);
-  return [...m.values()];
-}
-function universalPatches() {
-  const m = new Map();
-  for (const list of Object.values(server.universal || {})) for (const p of list) if (!m.has(p.name)) m.set(p.name, p);
-  return [...m.values()];
-}
-function allPatchesFor(app) {
-  const own = ownPatches(app), names = new Set(own.map(p => p.name));
-  return own.concat(universalPatches().filter(p => !names.has(p.name)));
-}
-// the names that are on right now according to the server: defaults, minus the switched off, plus the switched on
-function patchesChecked(pkg, all) {
-  const c = (server.patch_choice || {})[pkg] || { enable: [], disable: [] };
-  const on = new Set();
-  for (const p of all) if ((p.default && !c.disable.includes(p.name)) || c.enable.includes(p.name)) on.add(p.name);
-  return on;
-}
-function patchApp(app) {
-  const pkg = app.package, scope = "patches:" + pkg;
-  const own = ownPatches(app), all = allPatchesFor(app), ownNames = new Set(own.map(p => p.name));
-  const draft = drafts.patches[pkg];
-  const checked = draft || patchesChecked(pkg, all);
-  const hasChoice = !!(server.patch_choice || {})[pkg];
-  const saving = busy.has("patches-" + pkg);
-  const toggle = (p, on) => {
-    const next = new Set(checked);
-    on ? next.add(p.name) : next.delete(p.name);
-    if (setEq(next, patchesChecked(pkg, all))) delete drafts.patches[pkg]; else drafts.patches[pkg] = next;
-    render();
-  };
-  const row = p => {
-    const id = "pt-" + pkg + "-" + all.indexOf(p);
-    return h("div", { class: "app" },
-      h("input", { type: "checkbox", id, checked: checked.has(p.name), onchange: ev => toggle(p, ev.target.checked) }),
-      h("span", { class: "grow" },
-        h("label", { for: id }, p.name, " ", p.default ? null : h("span", { class: "chip warn" }, "optional")),
-        p.description ? h("span", { class: "meta" }, p.description) : null));
-  };
-  const universal = all.filter(p => !ownNames.has(p.name));
-  const onCount = own.filter(p => checked.has(p.name)).length;
-  return det("patches:" + pkg, false, !!draft || saving || (messages[scope] && messages[scope].kind === "error"), { class: "set" },
-    h("span", {}, h("strong", {}, app.name), " · " + onCount + " of " + own.length + " patches on" + (hasChoice || draft ? " (changed from the defaults)" : "")),
-    h("div", { class: "sub gap-top" }, "Applies to " + app.name + " on every TV that gets it."),
-    h("div", { class: "apps" }, own.map(row)),
-    universal.length ? det("univ:" + pkg, false, universal.some(p => checked.has(p.name)) && !!draft, { class: "sub-details" },
-      "Patches for any app (" + universal.length + ")", h("div", { class: "apps" }, universal.map(row))) : null,
-    h("div", { class: "row" },
-      h("button", { class: "primary", id: "savepatches-" + pkg, disabled: !draft || saving, onclick: () => doSavePatches(app, all) }, saving ? "Saving…" : "Save patches"),
-      h("button", { id: "resetpatches-" + pkg, disabled: (!hasChoice && !draft) || saving, onclick: () => doResetPatches(app) }, "Reset to defaults"),
-      h("span", { class: "sub" }, "The next run rebuilds " + app.name + " and reinstalls it only if the result changed.")),
-    msgLine(scope));
-}
-
+// ---- default patches ----
 function patchesSection() {
   const used = new Set();
   for (const dev of server.devices || []) for (const e of dev.effective || []) used.add(e.package);
-  const apps = (server.apps || []).filter(a => used.has(a.package) && ownPatches(a).length);
+  const apps = (server.apps || []).filter(a => used.has(a.package) && patchList(a).own.length);
   return h("section", { class: "sec" },
-    h("h2", { class: "sec-head" }, "App patches"),
-    h("div", { class: "sub" }, "Choose which patches go into each app, for every TV that gets it. Optional patches stay off until you turn them on."),
+    h("h2", { class: "sec-head" }, "Default patches"),
+    h("div", { class: "sub" }, "The patches each app gets, unless an app set has its own. New default patches switch on by themselves; optional ones stay off until you turn them on."),
     h("div", { class: "card gap-top" },
-      apps.length ? apps.map(patchApp) : h("div", { class: "sub" }, "Choose apps for a TV first. Their patches show up here.")));
+      apps.length ? apps.map(app => {
+        const { own, all } = patchList(app), checked = checkedFor(defaultChoice(app.package), all);
+        const changed = !!(server.patch_choice || {})[app.package];
+        const saved = defaultChoice(app.package);
+        const fresh = saved.saved_at ? all.filter(p => firstSeen(app, null, p.name) > saved.saved_at).length : 0;
+        return h("div", { class: "item", "data-app": app.package },
+          h("div", { class: "grow" },
+            h("strong", {}, app.name), fresh ? [" ", h("span", { class: "chip new" }, plural(fresh, "new patch", "new patches"))] : null,
+            h("span", { class: "meta" }, own.filter(p => checked.has(p.name)).length + " of " + own.length + " patches on" + (changed ? " · changed by you" : "")),
+            msgLine("patches:" + app.package)),
+          h("button", { id: "editpatches-" + app.package, "aria-label": "Edit patches for " + app.name, onclick: () => openPatches(app) }, "Edit"));
+      }) : h("div", { class: "sub" }, "Choose apps for a TV first. Their patches show up here.")));
 }
 
-async function savePatchChoice(app, enable, disable) {
-  await act({ key: "patches-" + app.package, scope: "patches:" + app.package, progress: "Saving…", run: async () => {
-    await api("PUT", "/api/apps/" + encodeURIComponent(app.package) + "/patches", { enable, disable });
-    delete drafts.patches[app.package];
-  }, ok: "Saved. The next run rebuilds " + app.name + " and reinstalls it if the result changed." });
-}
-async function doSavePatches(app, all) {
-  const checked = drafts.patches[app.package];
-  if (!checked) return;
-  await savePatchChoice(app,
-    all.filter(p => !p.default && checked.has(p.name)).map(p => p.name),
-    all.filter(p => p.default && !checked.has(p.name)).map(p => p.name));
-}
-async function doResetPatches(app) {
-  if (!(server.patch_choice || {})[app.package]) { delete drafts.patches[app.package]; render(); return; }
-  await savePatchChoice(app, [], []);
+async function doSavePatches() {
+  const m = drafts.modal, app = appByPkg(m.pkg);
+  await saveModal("patches:" + m.pkg,
+    () => api("PUT", "/api/apps/" + encodeURIComponent(m.pkg) + "/patches", diffFor(m.checked, patchList(app).all)),
+    "Saved. The next run rebuilds " + app.name + " and reinstalls it if the result changed.");
 }
 
 // ---- patch sources ----
@@ -812,6 +974,16 @@ function headerBlock() {
     msgLine("run"));
 }
 
+function keystoreNotice() {
+  const k = server.keystore;
+  if (!k) return null;
+  return h("div", { class: "warnbox" },
+    h("div", { class: "row" },
+      h("span", { class: "grow" }, "Back up your signing key (keystore/morphe.keystore in the data volume, created " + when(new Date(k.created * 1000).toISOString()) + "). If it is lost, every app has to be uninstalled from every TV before it can update again."),
+      h("button", { id: "keystore-ack", disabled: busy.has("keystore"), onclick: () => act({ key: "keystore", scope: "keystore", run: () => api("POST", "/api/keystore/ack") }) }, "It’s backed up")),
+    msgLine("keystore"));
+}
+
 function gettingStarted() {
   const devs = server.devices || [];
   const steps = [
@@ -861,6 +1033,7 @@ function build() {
     headerBlock(),
     fails >= 2 ? h("div", { class: "banner", role: "alert" }, "Can't reach TV Patcher. Retrying every few seconds.") : null,
     pageBroken ? h("div", { class: "banner", role: "alert" }, "Something broke on this page. Reload it.") : null,
+    keystoreNotice(),
     gettingStarted(),
     waitingSection(),
     devicesSection(),
@@ -872,16 +1045,26 @@ function build() {
   ];
 }
 
-// Always redraw everything, then put focus, caret and scroll back, so typing is never lost.
+// Always redraw everything, then put focus, caret and scroll back, so typing is never lost. The pop-up
+// is one <dialog> that stays in the page: only what is inside it is redrawn.
 function render() {
   if (!server) return;
-  const app = document.getElementById("app");
+  const app = document.getElementById("app"), dlg = document.getElementById("modal");
   const ae = document.activeElement;
-  const inApp = ae && ae.id && app.contains(ae);
+  const inApp = ae && ae.id && (app.contains(ae) || dlg.contains(ae));
   const fid = focusId || (inApp ? ae.id : null);
   const caret = inApp && ae.id === fid && typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null;
   const y = window.scrollY;
   app.replaceChildren(...build().filter(Boolean));
+  if (drafts.modal) {
+    const old = dlg.querySelector(".modal-body"), top = old ? old.scrollTop : 0;
+    dlg.replaceChildren(...modalContent());
+    if (!dlg.open) dlg.showModal();
+    dlg.querySelector(".modal-body").scrollTop = top;
+  } else if (dlg.open) {
+    dlg.close();
+    dlg.replaceChildren();
+  }
   if (fid) {
     const e = document.getElementById(fid);
     if (e) {
@@ -894,10 +1077,14 @@ function render() {
 }
 function safeRender() { try { render(); } catch (e) { pageBroken = true; console.error(e); } }
 
+// Escape asks before throwing edits away, like Cancel.
+document.getElementById("modal").addEventListener("keydown", ev => {
+  if (ev.key === "Escape") { ev.preventDefault(); closeModal(); }
+});
+document.getElementById("modal").addEventListener("cancel", ev => { ev.preventDefault(); closeModal(); });
+
 window.addEventListener("beforeunload", ev => {
-  const n = drafts.set.__new;
-  const unsaved = Object.keys(drafts.dev).length || Object.keys(drafts.patches).length || Object.keys(drafts.set).some(k => k !== "__new") || (n && (n.name || n.apps.size));
-  if (unsaved) { ev.preventDefault(); ev.returnValue = ""; }
+  if (Object.keys(drafts.dev).length || modalDirty()) { ev.preventDefault(); ev.returnValue = ""; }
 });
 document.getElementById("logbox").addEventListener("toggle", ev => { if (ev.target.open) loadLog(); });
 load(true);

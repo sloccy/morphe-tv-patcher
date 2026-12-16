@@ -35,7 +35,7 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 		return res
 	}
 	prev, _ := r.Store.DesiredFor(c.dev.ID, pkg)
-	want := store.Desired{Name: name, InstalledPackage: p.installedPkg, APKVersion: newest, PatchesVersion: tag, PatchSource: srcID,
+	want := store.Desired{Name: name, InstalledPackage: p.installedPkg, APKVersion: newest, PatchesVersion: tag, PatchSource: srcID, Choice: p.choice,
 		Source: detail, ContentID: id, File: p.path, SHA256: sha, Size: size, AllowUninstall: CanRollback(p.installedPkg, ov),
 		ForceSeq: prev.ForceSeq, At: r.Now().Format(time.RFC3339)}
 	if o.Force {
@@ -47,6 +47,7 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 		c.staged = map[string]store.Desired{}
 	}
 	c.staged[pkg] = want
+	r.staged[p.path] = true
 	res.OK = true
 	if !o.Force && cur.ContentID == id && cur.APKVersion == newest {
 		// the rebuild is the very app the TV already has: say that the release changed nothing for it
@@ -75,6 +76,7 @@ func (r *Runner) forgetUnwanted(deviceID string, apps []store.AppChoice) {
 	for pkg := range r.Store.Desired(deviceID) {
 		if !keep[pkg] {
 			_ = r.Store.ClearDesired(deviceID, pkg)
+			r.noteRecovered(staleKey(deviceID, pkg)) // if it comes back one day, its wait starts over
 		}
 	}
 }

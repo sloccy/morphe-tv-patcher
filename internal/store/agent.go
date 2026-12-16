@@ -79,12 +79,15 @@ type Desired struct {
 	APKVersion       string `json:"apk_version"`
 	PatchesVersion   string `json:"patches_version"`
 	PatchSource      string `json:"patch_source,omitempty"`
-	Source           string `json:"source,omitempty"` // where the unpatched file came from
-	ContentID        string `json:"content_id"`
-	File             string `json:"file"` // path of the patched APK on this server
-	SHA256           string `json:"sha256"`
-	Size             int64  `json:"size"`
-	AllowUninstall   bool   `json:"allow_uninstall"`
+	// Choice identifies the patch choice the build was made for (PatchChoice.Key, after dropping what
+	// the bundle does not have), so a changed choice is noticed like a new release is.
+	Choice         string `json:"choice,omitempty"`
+	Source         string `json:"source,omitempty"` // where the unpatched file came from
+	ContentID      string `json:"content_id"`
+	File           string `json:"file"` // path of the patched APK on this server
+	SHA256         string `json:"sha256"`
+	Size           int64  `json:"size"`
+	AllowUninstall bool   `json:"allow_uninstall"`
 	// ForceSeq goes up when a forced run wants the app installed again even though the TV already
 	// has this exact content.
 	ForceSeq int    `json:"force_seq,omitempty"`

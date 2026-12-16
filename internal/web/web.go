@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -63,6 +64,8 @@ type Server struct {
 	// AllowedOwners restricts patch sources added from the page to these GitHub owners
 	// (lower case). Empty means any repository.
 	AllowedOwners []string
+	// Keystore is the path of the signing keystore, for the backup reminder. Empty shows none.
+	Keystore string
 
 	saving sync.Mutex // one change to apps or sets is checked at a time
 }
@@ -86,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/sets/{id}", s.exclusive(s.updateSet))
 	mux.HandleFunc("DELETE /api/sets/{id}", s.removeSet)
 	mux.HandleFunc("PUT /api/apps/{pkg}/patches", s.exclusive(s.setPatches))
+	mux.HandleFunc("POST /api/keystore/ack", s.ackKeystore)
 	mux.HandleFunc("POST /api/sources", s.addSource)
 	mux.HandleFunc("DELETE /api/sources/{id}", s.removeSource)
 	mux.HandleFunc("POST /api/run", s.run)
@@ -294,7 +298,7 @@ type agentRow struct {
 
 // appPlan says what the next run does for one app on one device.
 type appPlan struct {
-	Kind   string `json:"kind"`   // new | current | update | patches | rollback | blocked
+	Kind   string `json:"kind"`   // new | current | update | patches | choice | rollback | blocked
 	Target string `json:"target"` // the version the run aims for
 	From   string `json:"from,omitempty"`
 }
@@ -337,6 +341,18 @@ func planFor(settings store.Settings, lists map[string]*patches.List, tags map[s
 	return p, true
 }
 
+// choiceChanged says whether the build queued for a TV was made with another patch choice than the
+// one that applies now.
+func choiceChanged(settings store.Settings, lists map[string]*patches.List, e store.EffectiveApp, w store.Desired) bool {
+	l := lists[e.Source]
+	if l == nil {
+		return false
+	}
+	c := store.ResolvePatches(settings, e)
+	on, off := l.Applicable(e.Package, c.Enable, c.Disable)
+	return w.Choice != (store.PatchChoice{Enable: on, Disable: off}).Key()
+}
+
 type setRow struct {
 	store.AppSet
 	Devices []string `json:"devices"` // ids of the devices that use it
@@ -376,23 +392,28 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	choice := map[string]patchChoice{}
 	for pkg, ov := range settings.Overrides {
 		if len(ov.Enable) > 0 || len(ov.Disable) > 0 {
-			choice[pkg] = patchChoice{Enable: nonNil(ov.Enable), Disable: nonNil(ov.Disable)}
+			choice[pkg] = patchChoice{Enable: nonNil(ov.Enable), Disable: nonNil(ov.Disable), SavedAt: ov.PatchSavedAt}
 		}
 	}
 	out["patch_choice"] = choice
+	out["first_seen"] = s.Store.PatchFirstSeen()
+	if t, ok := s.keystoreTime(); ok && t != settings.KeystoreAck {
+		out["keystore"] = map[string]int64{"created": t}
+	}
 	devs := make([]deviceRow, 0, len(settings.Devices))
 	for _, d := range settings.Devices {
 		row := deviceRow{Device: d, WakeNow: d.WakeSettings(), Installs: map[string]store.Install{}, Plan: map[string]appPlan{}, Effective: store.Effective(settings, d.ID)}
 		if info, ok := s.Store.DeviceInfo(d.ID); ok {
 			row.Info, row.Is64 = &info, abi.Is64(info.ABIs)
 		}
+		wanted := s.Store.Desired(d.ID)
 		if a, ok := s.Store.Agent(d.ID); ok {
 			row.Agent = &agentRow{EnrolledAt: a.EnrolledAt, LastSeen: a.LastSeen, Version: a.Version, SendLog: a.SendLog, Report: a.Report}
 			if p, ok := s.Store.Preparing(d.ID); ok {
 				row.Preparing = &p
 			}
 			row.Wanted = map[string]string{}
-			for pkg, w := range s.Store.Desired(d.ID) {
+			for pkg, w := range wanted {
 				row.Wanted[pkg] = w.APKVersion
 			}
 		}
@@ -402,6 +423,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 				row.Installs[e.Package] = in
 			}
 			if p, known := planFor(settings, lists, tags, e, in, ok); known {
+				if w, queued := wanted[e.Package]; queued && p.Kind == "current" && choiceChanged(settings, lists, e, w) {
+					p.Kind = "choice"
+				}
 				row.Plan[e.Package] = p
 			}
 		}
@@ -619,6 +643,52 @@ type setBody struct {
 	Name    string            `json:"name"`
 	Apps    []store.AppChoice `json:"apps"`
 	Devices *[]string         `json:"devices"`
+	// Patches changes the set's own patch choices: a choice for an app, or null to go back to the
+	// app's default choice. Apps not mentioned keep what they have.
+	Patches map[string]*patchChoice `json:"patches"`
+}
+
+// setChoices checks the patch choices sent with a set, each against the patch source the set takes
+// that app from.
+func (s *Server) setChoices(in map[string]*patchChoice, apps []store.AppChoice) (out map[string]*store.PatchChoice, msg string) {
+	lists := s.Backend.Lists()
+	out = map[string]*store.PatchChoice{}
+	for pkg, c := range in {
+		if c == nil {
+			out[pkg] = nil
+			continue
+		}
+		i := slices.IndexFunc(apps, func(a store.AppChoice) bool { return a.Package == pkg })
+		if i < 0 {
+			return nil, "patches were chosen for an app that is not in the set: " + pkg
+		}
+		l := lists[apps[i].Source]
+		known := map[string]bool{}
+		app, _ := l.App(pkg)
+		for _, p := range slices.Concat(app.Patches, l.Universal) {
+			known[p.Name] = true
+		}
+		enable, disable := slices.Compact(sortedCopy(c.Enable)), slices.Compact(sortedCopy(c.Disable))
+		if msg = checkChoice(known, enable, disable); msg != "" {
+			return nil, msg
+		}
+		out[pkg] = &store.PatchChoice{Enable: enable, Disable: disable}
+	}
+	return out, ""
+}
+
+func checkChoice(known map[string]bool, enable, disable []string) string {
+	for _, n := range slices.Concat(enable, disable) {
+		if !known[n] {
+			return "unknown patch: " + n + " (reload the page; the patches may have changed)"
+		}
+	}
+	for _, n := range enable {
+		if slices.Contains(disable, n) {
+			return "patch is both on and off: " + n
+		}
+	}
+	return ""
 }
 
 func (s *Server) addSet(w http.ResponseWriter, r *http.Request) {
@@ -629,6 +699,11 @@ func (s *Server) addSet(w http.ResponseWriter, r *http.Request) {
 	apps, code, msg := s.validateChoices(in.Apps)
 	if code != 0 {
 		fail(w, code, msg)
+		return
+	}
+	choices, msg := s.setChoices(in.Patches, apps)
+	if msg != "" {
+		fail(w, http.StatusBadRequest, msg)
 		return
 	}
 	devices := []string{}
@@ -643,7 +718,7 @@ func (s *Server) addSet(w http.ResponseWriter, r *http.Request) {
 	if blocked {
 		return
 	}
-	set, err := s.Store.AddSet(in.Name, apps, devices)
+	set, err := s.Store.AddSetPatches(in.Name, apps, devices, choices)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -661,6 +736,11 @@ func (s *Server) updateSet(w http.ResponseWriter, r *http.Request) {
 	apps, code, msg := s.validateChoices(in.Apps)
 	if code != 0 {
 		fail(w, code, msg)
+		return
+	}
+	choices, msg := s.setChoices(in.Patches, apps)
+	if msg != "" {
+		fail(w, http.StatusBadRequest, msg)
 		return
 	}
 	cur := s.Store.Settings()
@@ -700,7 +780,7 @@ func (s *Server) updateSet(w http.ResponseWriter, r *http.Request) {
 	if blocked {
 		return
 	}
-	if err := s.Store.UpdateSet(id, in.Name, apps, in.Devices); err != nil {
+	if err := s.Store.UpdateSetPatches(id, in.Name, apps, in.Devices, choices); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -810,6 +890,7 @@ func (s *Server) notifyTest(w http.ResponseWriter, r *http.Request) {
 type patchChoice struct {
 	Enable  []string `json:"enable"`
 	Disable []string `json:"disable"`
+	SavedAt int64    `json:"saved_at,omitempty"`
 }
 
 func nonNil(s []string) []string {
@@ -848,17 +929,9 @@ func (s *Server) setPatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Enable, in.Disable = slices.Compact(sortedCopy(in.Enable)), slices.Compact(sortedCopy(in.Disable))
-	for _, n := range append(slices.Clone(in.Enable), in.Disable...) {
-		if !known[n] {
-			fail(w, http.StatusBadRequest, "unknown patch: "+n+" (reload the page; the patches may have changed)")
-			return
-		}
-	}
-	for _, n := range in.Enable {
-		if slices.Contains(in.Disable, n) {
-			fail(w, http.StatusBadRequest, "patch is both on and off: "+n)
-			return
-		}
+	if msg := checkChoice(known, in.Enable, in.Disable); msg != "" {
+		fail(w, http.StatusBadRequest, msg)
+		return
 	}
 	if err := s.Store.SetPatchChoice(pkg, in.Enable, in.Disable); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
@@ -866,6 +939,31 @@ func (s *Server) setPatches(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("patch choice saved", "package", pkg, "enable", in.Enable, "disable", in.Disable)
 	writeJSON(w, http.StatusOK, map[string]int{"on": len(in.Enable), "off": len(in.Disable)})
+}
+
+func (s *Server) keystoreTime() (int64, bool) {
+	if s.Keystore == "" {
+		return 0, false
+	}
+	st, err := os.Stat(s.Keystore)
+	if err != nil {
+		return 0, false
+	}
+	return st.ModTime().Unix(), true
+}
+
+// ackKeystore dismisses the reminder to back up the signing keystore, until there is another one.
+func (s *Server) ackKeystore(w http.ResponseWriter, _ *http.Request) {
+	t, ok := s.keystoreTime()
+	if !ok {
+		fail(w, http.StatusNotFound, "there is no signing keystore yet")
+		return
+	}
+	if err := s.Store.AckKeystore(t); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func sortedCopy(s []string) []string {

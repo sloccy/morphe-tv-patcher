@@ -2,6 +2,7 @@ package morphe
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -96,5 +97,36 @@ func TestPatchAdoptsKeystore(t *testing.T) {
 	// a second run passes --keystore and does not need adoption
 	if !strings.Contains(strings.Join(o.Args(), " "), "--keystore") {
 		t.Error("keystore should now be used")
+	}
+}
+
+func TestAFailedPatchIsNamed(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "r.json")
+	body := `{"success":false,"failedPatches":[{"name":"Skip ads","error":"fingerprint not found"}],"failureReason":"x"}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pe, ok := errors.AsType[*PatchError](CheckResult(p))
+	if !ok || len(pe.Failed) != 1 || pe.Failed[0] != "Skip ads" {
+		t.Fatalf("%+v %v", pe, ok)
+	}
+}
+
+func TestAFailedPatchIsNamedWhenMorpheExitsWithAnError(t *testing.T) {
+	dir := t.TempDir()
+	o := Options{Out: filepath.Join(dir, "out.apk")}
+	old := runJava
+	defer func() { runJava = old }()
+	runJava = func(context.Context, ...string) ([]byte, error) {
+		_ = os.WriteFile(o.ResultFile(), []byte(`{"success":false,"failedPatches":[{"name":"Extra","error":"boom"}]}`), 0o600)
+		return nil, errors.New("exit status 1")
+	}
+	if _, ok := errors.AsType[*PatchError](Patch(context.Background(), o)); !ok {
+		t.Fatal("the failing patch's name was lost behind the exit status")
+	}
+	// a result file left from an earlier run says nothing about this one
+	runJava = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("exit status 137") }
+	if _, ok := errors.AsType[*PatchError](Patch(context.Background(), o)); ok {
+		t.Fatal("an old result file was taken for this run's")
 	}
 }

@@ -55,6 +55,9 @@ type Config struct {
 	// that releases often does not keep restarting the apps. Run now / Check now ignore it.
 	AgentUpdateCooldown time.Duration
 
+	// AgentStaleAfter is how long a TV may sit on an update it was told to take before a message says so (0 = never).
+	AgentStaleAfter time.Duration
+
 	TelegramToken string
 	TelegramChat  string
 	GitHubToken   string
@@ -118,6 +121,9 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 	if c.AgentUpdateCooldown, err = time.ParseDuration(def("AGENT_UPDATE_COOLDOWN", "24h")); err != nil || c.AgentUpdateCooldown < 0 {
 		return c, fmt.Errorf("AGENT_UPDATE_COOLDOWN must be 0 (none) or a duration (e.g. 24h): %q", getenv("AGENT_UPDATE_COOLDOWN"))
+	}
+	if c.AgentStaleAfter, err = time.ParseDuration(def("AGENT_STALE_AFTER", "168h")); err != nil || c.AgentStaleAfter < 0 {
+		return c, fmt.Errorf("AGENT_STALE_AFTER must be 0 (never) or a duration (e.g. 168h): %q", getenv("AGENT_STALE_AFTER"))
 	}
 	if c.Interval, err = time.ParseDuration(def("INTERVAL", "6h")); err != nil || c.Interval < time.Minute {
 		return c, fmt.Errorf("INTERVAL must be a duration of at least 1m (e.g. 6h): %q", getenv("INTERVAL"))

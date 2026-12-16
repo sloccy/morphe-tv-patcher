@@ -72,8 +72,13 @@ func Patch(ctx context.Context, o Options) error {
 		_, err := os.Stat(o.Keystore)
 		adopt = err != nil
 	}
+	_ = os.Remove(o.ResultFile()) // whatever is read below must be this run's
 	out, err := runJava(ctx, o.Args()...)
 	if err != nil {
+		// a patch that does not apply ends the run with an error too; which one it was is in the result file
+		if pe, ok := errors.AsType[*PatchError](CheckResult(o.ResultFile())); ok {
+			return pe
+		}
 		return fmt.Errorf("morphe: %w: %s", err, excerpt(out, 500, 1000))
 	}
 	if _, err := os.Stat(o.Out); err != nil {
@@ -114,6 +119,14 @@ func AdoptKeystore(log []byte, jar, dest string) error {
 	return nil
 }
 
+// PatchError says that Morphe ran and named the patches that did not apply.
+type PatchError struct {
+	Failed []string // patch names
+	Detail string
+}
+
+func (e *PatchError) Error() string { return "patches failed: " + e.Detail }
+
 type result struct {
 	Success       bool            `json:"success"`
 	FailureReason string          `json:"failureReason"`
@@ -130,6 +143,16 @@ func CheckResult(path string) error {
 	var r result
 	if err := json.Unmarshal(b, &r); err != nil {
 		return fmt.Errorf("unreadable result file: %w", err)
+	}
+	var failed []struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(r.FailedPatches, &failed) == nil && len(failed) > 0 {
+		pe := &PatchError{Detail: fmt.Sprintf("%.400s", strings.TrimSpace(string(r.FailedPatches)))}
+		for _, f := range failed {
+			pe.Failed = append(pe.Failed, f.Name)
+		}
+		return pe
 	}
 	if !r.Success {
 		reason := r.FailureReason

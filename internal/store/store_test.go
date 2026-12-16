@@ -594,3 +594,79 @@ func TestPreparingIsInMemoryOnly(t *testing.T) {
 		t.Fatal("preparing stayed after it was cleared")
 	}
 }
+
+func TestPatchFirstSeen(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := 24 * time.Hour
+	t0 := time.Unix(1_700_000_000, 0)
+	note := func(at time.Time, names ...string) {
+		t.Helper()
+		if err := s.NotePatches("src", map[string][]string{"com.a.b": names}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	note(t0, "old", "other")
+	if got := s.PatchFirstSeen(); len(got) != 0 {
+		t.Fatalf("what the first bundle has is not new: %v", got)
+	}
+	note(t0.Add(day), "old", "other", "fresh")
+	if got := s.PatchFirstSeen()["src"]["com.a.b"]; len(got) != 1 || got["fresh"] != t0.Add(day).Unix() {
+		t.Fatalf("%v", got)
+	}
+	// gone for a month and back: not new again
+	note(t0.Add(30*day), "old", "other")
+	note(t0.Add(40*day), "old", "other", "fresh")
+	if got := s.PatchFirstSeen()["src"]["com.a.b"]["fresh"]; got != t0.Add(day).Unix() {
+		t.Fatalf("a patch that came back after a month looks new: %v", got)
+	}
+	// gone for longer than we remember: new again
+	note(t0.Add(200*day), "old", "other")
+	note(t0.Add(201*day), "old", "other", "fresh")
+	if got := s.PatchFirstSeen()["src"]["com.a.b"]["fresh"]; got != t0.Add(201*day).Unix() {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestResolvePatches(t *testing.T) {
+	st := Settings{
+		Overrides: map[string]Override{"com.a.b": {Enable: []string{"global"}}},
+		Sources:   []Source{{ID: "s"}},
+		Sets: []AppSet{
+			{ID: "one", Apps: []AppChoice{{Package: "com.a.b"}}, Patches: map[string]PatchChoice{"com.a.b": {Enable: []string{"one"}}}},
+			{ID: "two", Apps: []AppChoice{{Package: "com.a.b"}}},
+		},
+	}
+	for name, tc := range map[string]struct {
+		dev  Device
+		want string
+	}{
+		"own app uses the default":             {Device{ID: "d", Apps: []AppChoice{{Package: "com.a.b"}}, Sets: []string{"one"}}, "global"},
+		"set with a choice":                    {Device{ID: "d", Sets: []string{"one", "two"}}, "one"},
+		"first set wins, and it has no choice": {Device{ID: "d", Sets: []string{"two", "one"}}, "global"},
+	} {
+		st.Devices = []Device{tc.dev}
+		eff := Effective(st, "d")
+		if len(eff) != 1 {
+			t.Fatalf("%s: %+v", name, eff)
+		}
+		if got := ResolvePatches(st, eff[0]); len(got.Enable) != 1 || got.Enable[0] != tc.want {
+			t.Errorf("%s: got %+v, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestPatchChoiceKey(t *testing.T) {
+	if (PatchChoice{}).Key() != "" {
+		t.Error("nothing chosen must have the empty key, which is what older records have")
+	}
+	a, b := PatchChoice{Enable: []string{"x", "y"}}, PatchChoice{Enable: []string{"y", "x"}, SavedAt: 5}
+	if a.Key() != b.Key() {
+		t.Error("order and save time must not matter")
+	}
+	if a.Key() == (PatchChoice{Disable: []string{"x", "y"}}).Key() {
+		t.Error("on and off must differ")
+	}
+}

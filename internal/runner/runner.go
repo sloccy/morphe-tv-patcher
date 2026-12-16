@@ -107,6 +107,9 @@ type Runner struct {
 	listCache map[string]*patches.List // "<id>@<tag>@<repo>" -> parsed list, so a release is read once
 	wake      chan Options
 	learn     learner
+	// staged holds the files this run has built for TVs whose sets are not published yet, which
+	// cleaning up the output folder must leave alone. Only the run's own goroutine touches it.
+	staged map[string]bool
 }
 
 // New makes a Runner.
@@ -207,6 +210,9 @@ func (r *Runner) loadSource(ctx context.Context, src store.Source) *loaded {
 		r.mu.Unlock()
 	}
 	ld.list = cached
+	if err := r.Store.NotePatches(src.ID, cached.PatchNames(), r.Now()); err != nil {
+		slog.Warn("could not record the patches seen", "repo", src.Repo, "err", err)
+	}
 	r.mu.Lock()
 	r.lists[src.ID] = cached
 	r.mu.Unlock()
@@ -293,7 +299,11 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 	r.status.Running, r.status.StartedAt, r.status.Steps = true, r.Now(), nil
 	r.mu.Unlock()
 
-	results := r.pass(ctx, o)
+	var results []Result
+	if !o.NoDevice && !o.DryRun {
+		results = r.stale() // before the pass, while what is wanted is still what the TVs have had a chance to take
+	}
+	results = append(results, r.pass(ctx, o)...)
 
 	for i := range results {
 		results[i].At = r.Now()
@@ -312,8 +322,10 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 type conn struct {
 	dev  store.Device
 	apps []store.AppChoice // what this device should have (its sets plus its own extras)
-	abis []string
-	sdk  int
+	// choices is the patch choice that applies to each of those apps on this device, by package
+	choices map[string]store.PatchChoice
+	abis    []string
+	sdk     int
 	// agent is true for a TV that runs the TV Patcher app: the server never connects to it, it
 	// only records which build the TV should have and the app pulls it.
 	agent bool
@@ -322,11 +334,13 @@ type conn struct {
 	staged map[string]store.Desired
 }
 
-// appKey is one app from one patch source; devices that picked the same pair share the work.
-type appKey struct{ pkg, src string }
+// appKey is one app from one patch source with one patch choice; devices that get the same three
+// share the work.
+type appKey struct{ pkg, src, choice string }
 
 func (r *Runner) pass(ctx context.Context, o Options) []Result {
 	var out []Result
+	r.staged = map[string]bool{}
 
 	var conns []conn
 	settings := r.Store.Settings()
@@ -348,15 +362,21 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				}
 			}
 		}
-		conns = append(conns, conn{dev: store.Device{ID: "", Name: "(no device)"}, apps: choices, abis: abi.Normalize(o.ABIs)})
+		patchChoices := map[string]store.PatchChoice{}
+		for _, c := range choices {
+			patchChoices[c.Package] = store.ResolvePatches(settings, store.EffectiveApp{AppChoice: c, Via: "device"})
+		}
+		conns = append(conns, conn{dev: store.Device{ID: "", Name: "(no device)"}, apps: choices, choices: patchChoices, abis: abi.Normalize(o.ABIs)})
 	} else {
 		for _, d := range settings.Devices {
 			if o.DeviceID != "" && d.ID != o.DeviceID {
 				continue
 			}
 			var apps []store.AppChoice
+			patchChoices := map[string]store.PatchChoice{}
 			for _, e := range store.Effective(settings, d.ID) {
 				apps = append(apps, e.AppChoice)
+				patchChoices[e.Package] = store.ResolvePatches(settings, e)
 			}
 			if len(apps) == 0 {
 				r.forgetUnwanted(d.ID, nil) // a TV with nothing selected is wanted nothing (no-op without an agent)
@@ -368,7 +388,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				continue
 			}
 			info, _ := r.Store.DeviceInfo(d.ID)
-			c := conn{dev: d, abis: info.ABIs, sdk: info.SDK, agent: true, apps: apps}
+			c := conn{dev: d, abis: info.ABIs, sdk: info.SDK, agent: true, apps: apps, choices: patchChoices}
 			if len(c.abis) == 0 {
 				out = append(out, Result{Device: d.Name, Message: d.Name + ": its app has not told the server which CPU it has yet; open TV Patcher on the TV and press Check now"})
 				continue
@@ -390,7 +410,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				if src, ok := r.Store.Source(id); ok {
 					id = src.ID // an empty source means the first one
 				}
-				k := appKey{c.Package, id}
+				k := appKey{c.Package, id, conns[i].choices[c.Package].Key()}
 				byApp[k] = append(byApp[k], &conns[i])
 			}
 		}
@@ -403,7 +423,10 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 		if keys[i].pkg != keys[j].pkg {
 			return keys[i].pkg < keys[j].pkg
 		}
-		return keys[i].src < keys[j].src
+		if keys[i].src != keys[j].src {
+			return keys[i].src < keys[j].src
+		}
+		return keys[i].choice < keys[j].choice
 	})
 
 	// load each patch source that is actually used, once
@@ -485,6 +508,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 
 type patched struct {
 	path, installedPkg string
+	choice             string // key of the patch choice the build is for
 	err                error
 }
 
@@ -499,12 +523,29 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 	res := func(c *conn, ok bool, msg string) Result {
 		return Result{Device: c.dev.Name, Package: pkg, Name: name, OK: ok, Message: msg}
 	}
+	droppedKey := "dropped:" + src.ID + ":" + pkg
 	if listed.Target == "" {
-		for _, c := range cs {
-			out = append(out, res(c, false, fmt.Sprintf("%s: not supported by %s %s", name, src.Repo, rel.Tag)))
+		if !ok {
+			name = patches.PrettyName(pkg)
+		}
+		msg := fmt.Sprintf("%s: not supported by %s %s", name, src.Repo, rel.Tag)
+		// the app stays as it is on the TVs and gets no more updates, which nobody would notice by themselves
+		alert := r.noteFailure(droppedKey, errors.New(msg), false)
+		for i, c := range cs {
+			x := res(c, false, msg)
+			x.Alert = alert && i == 0
+			x.Short = fmt.Sprintf("%s: no longer supported by %s, so it gets no updates", name, src.Repo)
+			out = append(out, x)
 		}
 		return out
 	}
+	r.noteRecovered(droppedKey)
+
+	// The choice as it applies to this bundle. Every conn here has the same one.
+	ov := r.Store.Override(pkg)
+	chosen := cs[0].choices[pkg]
+	ov.Enable, ov.Disable = ld.list.Applicable(pkg, chosen.Enable, chosen.Disable)
+	choice := store.PatchChoice{Enable: ov.Enable, Disable: ov.Disable}.Key()
 
 	// who needs it
 	var need []*conn
@@ -514,7 +555,7 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 		if c.agent && !o.Force {
 			// The TV pulls: the build is wanted once the server has recorded it, and it is there once the
 			// app has reported it. Either way there is nothing to build.
-			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID {
+			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID && w.Choice == choice {
 				state := "queued for the TV, which takes it at its next check"
 				if has && in.ContentID == w.ContentID && in.APKVersion == newest {
 					state = "up to date"
@@ -533,7 +574,6 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 
 	// Devices with the same CPU list share one fetch and one patched file; a device with a
 	// different list (a 64-bit box next to a 32-bit one) gets its own build.
-	ov := r.Store.Override(pkg)
 	groups := map[string][]*conn{}
 	var keys []string
 	for _, c := range need {
@@ -618,7 +658,8 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 	// Patch once for this input file, unless this very build was made before and its result is
 	// still on disk: earlier, or a moment ago for TVs with another CPU list that get the same
 	// file. id identifies what came out, so the devices below can tell whether they already have it.
-	out2 := r.outputPath(pkg, newest, rel.Tag, key, src.ID)
+	choice := store.PatchChoice{Enable: ov.Enable, Disable: ov.Disable}.Key()
+	out2 := r.outputPath(pkg, newest, rel.Tag, key, src.ID, choice)
 	bk := r.buildKey(pkg, newest, src.ID, mpp, fetched.Path, ov)
 	var patchErr error
 	id := ""
@@ -633,17 +674,49 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			"version", newest, "file", filepath.Base(out2))
 	} else {
 		r.step(gc, "Patching "+name)
-		patchErr = r.Deps.Patch(ctx, morphe.Options{Jar: r.Cfg.MorpheJar, MPP: mpp, Input: fetched.Path, Out: out2,
-			Keystore:    r.Cfg.Keystore(),
-			OptionsFile: ov.OptionsFile, Enable: ov.Enable, Disable: ov.Disable})
-		if patchErr == nil {
+		build := func(ov store.Override, bk string) error {
+			err := r.Deps.Patch(ctx, morphe.Options{Jar: r.Cfg.MorpheJar, MPP: mpp, Input: fetched.Path, Out: out2,
+				Keystore:    r.Cfg.Keystore(),
+				OptionsFile: ov.OptionsFile, Enable: ov.Enable, Disable: ov.Disable})
+			if err != nil {
+				return err
+			}
 			if id = contentID(pkg, out2); id != "" {
 				_ = r.Store.SetPatchedID(pkg, bk, id)
 				built[bk] = out2
 			}
+			return nil
+		}
+		patchErr = build(ov, bk)
+		// An optional patch that was switched on does not apply to this build. Going on without it
+		// keeps the app updating; the saved choice is not touched, so the next release tries it again.
+		// Morphe stops at the first patch that fails, so there may be another one behind it.
+		var dropped []string
+		for without := ov; patchErr != nil && ctx.Err() == nil; {
+			var failed []string
+			if without, failed = withoutFailedOptional(without, patchErr); len(failed) == 0 {
+				break
+			}
+			dropped = append(dropped, failed...)
+			slog.Warn("an optional patch failed, building without it", "package", pkg, "version", newest, "patches", failed)
+			r.step(gc, "Patching "+name+" without "+strings.Join(dropped, ", "))
+			patchErr = build(without, r.buildKey(pkg, newest, src.ID, mpp, fetched.Path, without))
+		}
+		if patchErr == nil && len(dropped) > 0 {
+			note := fmt.Sprintf("%s: %s failed on %s, built without it", name, strings.Join(dropped, ", "), newest)
+			out = append(out, Result{Device: gc[0].dev.Name, Package: pkg, Name: name, Short: note,
+				Alert:   r.noteOnce("patchdrop:" + pkg + ":" + newest + ":" + rel.Tag + ":" + strings.Join(dropped, ",")),
+				Message: note + ". It is still switched on and is tried again with the next patches release or app version."})
 		}
 	}
-	p := &patched{path: out2, err: patchErr, installedPkg: pkg}
+	failKey := "patch:" + src.ID + ":" + pkg + ":" + key + ":" + choice
+	alertPatch := false
+	if patchErr == nil {
+		r.noteRecovered(failKey)
+	} else if ctx.Err() == nil {
+		alertPatch = r.noteFailure(failKey, patchErr, true) // at once, but once: not again every six hours
+	}
+	p := &patched{path: out2, err: patchErr, installedPkg: pkg, choice: choice}
 	if patchErr == nil {
 		// A clone patch legitimately renames the package, but the name comes from the patched
 		// APK's own manifest and ends up in file paths, so take it only
@@ -658,11 +731,11 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		}
 	}
 
-	for _, c := range gc {
+	for i, c := range gc {
 		if p.err != nil {
 			x := res(c, false, fmt.Sprintf("%s: patching %s failed: %v", name, newest, p.err))
 			x.Short = fmt.Sprintf("%s: patching %s failed", name, newest)
-			x.Alert = true
+			x.Alert = alertPatch && i == 0
 			out = append(out, x)
 			continue
 		}
@@ -690,10 +763,74 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 	return out
 }
 
+// withoutFailedOptional is ov without the patches that failed, if err says that patches failed and
+// every one of them is an optional patch that ov switches on. dropped is empty otherwise.
+func withoutFailedOptional(ov store.Override, err error) (out store.Override, dropped []string) {
+	pe, ok := errors.AsType[*morphe.PatchError](err)
+	if !ok || len(pe.Failed) == 0 {
+		return ov, nil
+	}
+	for _, n := range pe.Failed {
+		if !slices.Contains(ov.Enable, n) {
+			return ov, nil
+		}
+	}
+	out = ov
+	out.Enable = slices.DeleteFunc(slices.Clone(ov.Enable), func(n string) bool { return slices.Contains(pe.Failed, n) })
+	return out, pe.Failed
+}
+
+// stale reports each app a TV was told to take longer ago than AgentStaleAfter and still has not:
+// the catch-all for whatever no single error explains. Once per app and TV, until it has caught up.
+func (r *Runner) stale() []Result {
+	if r.Cfg.AgentStaleAfter <= 0 {
+		return nil
+	}
+	var out []Result
+	for _, d := range r.Store.Settings().Devices {
+		if a, ok := r.Store.Agent(d.ID); !ok || a.SilentAlerted {
+			continue // a TV that is not checking in has its own message
+		}
+		for pkg, w := range r.Store.Desired(d.ID) {
+			k := staleKey(d.ID, pkg)
+			if in, ok := r.Store.Install(d.ID, pkg); ok && in.ContentID == w.ContentID {
+				r.noteRecovered(k)
+				continue
+			}
+			now := r.Now()
+			alert := false
+			_ = r.Store.UpdateApp(k, func(a *store.AppState) {
+				if a.FirstFailure == 0 {
+					a.FirstFailure = now.Unix()
+				}
+				if a.LastFetchAlert == 0 && now.Sub(time.Unix(a.FirstFailure, 0)) >= r.Cfg.AgentStaleAfter {
+					a.LastFetchAlert, alert = now.Unix(), true
+				}
+			})
+			if alert {
+				name := w.Name
+				if name == "" {
+					name = patches.PrettyName(pkg)
+				}
+				days := int(r.Cfg.AgentStaleAfter / day)
+				msg := fmt.Sprintf("%s on %s: an update has been waiting for over %d day%s and the TV has not installed it", name, d.Name, days, plural(days))
+				out = append(out, Result{Device: d.Name, Package: pkg, Name: name, Alert: true, Short: msg, Message: msg + ". Its card on the page shows what the TV last said."})
+			}
+		}
+	}
+	return out
+}
+
+func staleKey(deviceID, pkg string) string { return "stale:" + deviceID + "/" + pkg }
+
 // noteNoBuild records that a version has no build for a CPU list and reports whether this is
 // the first time (so the message goes out once, not every cycle).
 func (r *Runner) noteNoBuild(pkg, version, key string) bool {
-	k := "nobuild:" + pkg + ":" + version + ":" + key
+	return r.noteOnce("nobuild:" + pkg + ":" + version + ":" + key)
+}
+
+// noteOnce reports whether this is the first time k has come up.
+func (r *Runner) noteOnce(k string) bool {
 	first := r.Store.App(k).LastFetchAlert == 0
 	if first {
 		now := r.Now().Unix()
@@ -795,7 +932,9 @@ func (r *Runner) dropOld(pkg, version string) {
 // both in one budget an app built for several CPU lists lost one of its APKs to the result files
 // of another, and with it the chance to reuse that build.
 func (r *Runner) prune(pkg string) {
-	keepNewest(r.Cfg.Output(), []string{pkg + "-*.apk"}, 4, r.Store.DesiredFiles())
+	protected := r.Store.DesiredFiles()
+	maps.Copy(protected, r.staged) // built this run for a TV whose set is not published yet
+	keepNewest(r.Cfg.Output(), []string{pkg + "-*.apk"}, 4, protected)
 	keepNewest(r.Cfg.Output(), []string{pkg + "-*.result.json"}, 4, nil)
 	r.pruneCache()
 }

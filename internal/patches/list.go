@@ -127,6 +127,49 @@ func (l *List) SetPatches(perPkg map[string][]Patch, universal []Patch) {
 	}
 }
 
+// Applicable narrows a patch choice to what it changes in this bundle: switching on a patch that
+// is here and off by default, switching off one that is here and on by default. Names the bundle
+// no longer has are dropped, so they never reach the patcher. When the bundle's patches could not
+// be read at all the choice is returned as it is, rather than silently ignored.
+func (l *List) Applicable(pkg string, enable, disable []string) (on, off []string) {
+	app, _ := l.App(pkg)
+	if len(app.Patches) == 0 && len(l.Universal) == 0 {
+		return enable, disable
+	}
+	def := map[string]bool{}
+	for _, p := range l.Universal {
+		def[p.Name] = p.Default
+	}
+	for _, p := range app.Patches {
+		def[p.Name] = p.Default
+	}
+	for _, n := range enable {
+		if d, ok := def[n]; ok && !d {
+			on = append(on, n)
+		}
+	}
+	for _, n := range disable {
+		if d, ok := def[n]; ok && d {
+			off = append(off, n)
+		}
+	}
+	return on, off
+}
+
+// PatchNames is the names of every patch in the bundle, by package ("*" for the ones that fit any app).
+func (l *List) PatchNames() map[string][]string {
+	out := map[string][]string{}
+	for _, a := range l.Apps {
+		for _, p := range a.Patches {
+			out[a.Package] = append(out[a.Package], p.Name)
+		}
+	}
+	for _, p := range l.Universal {
+		out["*"] = append(out["*"], p.Name)
+	}
+	return out
+}
+
 type listFile struct {
 	Version  string            `json:"version"`
 	AppNames map[string]string `json:"appNames"`

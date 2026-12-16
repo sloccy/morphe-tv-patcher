@@ -4,6 +4,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,12 +100,64 @@ type AppSet struct {
 	ID   string      `json:"id"`
 	Name string      `json:"name"`
 	Apps []AppChoice `json:"apps"`
+	// Patches holds the set's own patch choice for the apps it has one for, by package. An app
+	// without an entry uses the app's default choice (Settings.Overrides); an entry with nothing in
+	// it means exactly the patches the source has on by default.
+	Patches map[string]PatchChoice `json:"patches,omitempty"`
+}
+
+// PatchChoice is how an app's patches differ from what its patch source does by itself: optional
+// patches switched on and default ones switched off. Only the differences are kept, so a patch a
+// later release adds as a default is on without anyone touching anything.
+type PatchChoice struct {
+	Enable  []string `json:"enable,omitempty"` // Morphe patch names
+	Disable []string `json:"disable,omitempty"`
+	SavedAt int64    `json:"saved_at,omitempty"` // unix seconds, so the page can tell what is new since
 }
 
 // EffectiveApp is an app a device should have, and where that choice comes from.
 type EffectiveApp struct {
 	AppChoice
 	Via string `json:"via"` // "device" for its own extras, otherwise "set:<id>"
+	// PatchesFrom is the id of the set whose own patch choice applies, empty for the app's default choice.
+	PatchesFrom string `json:"patches_from,omitempty"`
+	// AlsoIn are the device's other sets that list the app and lost to Via.
+	AlsoIn []string `json:"also_in,omitempty"`
+}
+
+// ResolvePatches is the patch choice that applies to one effective app: the choice of the set it
+// comes from if that set has one, otherwise the app's default choice.
+func ResolvePatches(st Settings, e EffectiveApp) PatchChoice {
+	if id, ok := strings.CutPrefix(e.Via, "set:"); ok {
+		for _, set := range st.Sets {
+			if set.ID == id {
+				if c, ok := set.Patches[e.Package]; ok {
+					return c
+				}
+			}
+		}
+	}
+	ov := st.Overrides[e.Package]
+	return PatchChoice{Enable: ov.Enable, Disable: ov.Disable, SavedAt: ov.PatchSavedAt}
+}
+
+// Key identifies what a choice asks for, whatever order it is written in. It is empty for a
+// choice that changes nothing.
+func (c PatchChoice) Key() string {
+	if len(c.Enable) == 0 && len(c.Disable) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, part := range [][]string{c.Enable, c.Disable} {
+		names := slices.Clone(part)
+		slices.Sort(names)
+		for _, n := range names {
+			_, _ = h.Write([]byte(n))
+			_, _ = h.Write([]byte{0})
+		}
+		_, _ = h.Write([]byte{1})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // Effective works out the apps a device gets from a settings snapshot: its own extras first
@@ -123,16 +177,28 @@ func Effective(st Settings, deviceID string) []EffectiveApp {
 	if len(st.Sources) > 0 {
 		first = st.Sources[0].ID
 	}
-	seen := map[string]bool{}
+	seen := map[string]int{} // package -> its place in out
 	var out []EffectiveApp
 	add := func(c AppChoice, via string) {
 		if c.Source == "" {
 			c.Source = first
 		}
-		if !seen[c.Package] {
-			seen[c.Package] = true
-			out = append(out, EffectiveApp{AppChoice: c, Via: via})
+		if i, ok := seen[c.Package]; ok {
+			if id, isSet := strings.CutPrefix(via, "set:"); isSet {
+				out[i].AlsoIn = append(out[i].AlsoIn, id)
+			}
+			return
 		}
+		e := EffectiveApp{AppChoice: c, Via: via}
+		if id, ok := strings.CutPrefix(via, "set:"); ok {
+			for _, set := range st.Sets {
+				if _, own := set.Patches[c.Package]; own && set.ID == id {
+					e.PatchesFrom = id
+				}
+			}
+		}
+		seen[c.Package] = len(out)
+		out = append(out, e)
 	}
 	for _, c := range d.Apps {
 		add(c, "device")
@@ -160,6 +226,7 @@ type Override struct {
 	Disable        []string `json:"disable,omitempty"`
 	OptionsFile    string   `json:"options_file,omitempty"`
 	AllowUninstall *bool    `json:"allow_uninstall,omitempty"` // default true; false opts an app out
+	PatchSavedAt   int64    `json:"patch_saved_at,omitempty"`  // unix seconds Enable/Disable were last saved
 }
 
 // CanUninstall says whether tv-patcher may uninstall the app to get past a signature mismatch or
@@ -178,6 +245,9 @@ type Settings struct {
 	// ManualPairing turns off approving TVs by themselves: every pairing then needs its code typed on
 	// the page. The zero value (automatic) is the default, so existing settings files get it.
 	ManualPairing bool `json:"manual_pairing,omitempty"`
+	// KeystoreAck is the modification time (unix seconds) of the signing keystore whose backup
+	// reminder was dismissed on the page. A new keystore brings the reminder back.
+	KeystoreAck int64 `json:"keystore_ack,omitempty"`
 }
 
 // AppState is what we remember about an app across all devices.
@@ -230,6 +300,9 @@ type stateFile struct {
 	Installs    map[string]*Install    `json:"installs"` // "<device id>/<package>"
 	Devices     map[string]*DeviceInfo `json:"device_info,omitempty"`
 	LastProfile string                 `json:"apkmirror_last_profile,omitempty"`
+	// PatchSeen is when each patch name was first and last seen: source id -> package ("*" for the
+	// patches that fit any app) -> patch name.
+	PatchSeen map[string]map[string]map[string]*patchSeen `json:"patch_seen,omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -325,7 +398,7 @@ func ValidPackage(p string) bool { return len(p) <= 200 && packageRE.MatchString
 func (s *Store) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Settings{Overrides: map[string]Override{}, SourcesSeeded: s.settings.SourcesSeeded, ManualPairing: s.settings.ManualPairing}
+	out := Settings{Overrides: map[string]Override{}, SourcesSeeded: s.settings.SourcesSeeded, ManualPairing: s.settings.ManualPairing, KeystoreAck: s.settings.KeystoreAck}
 	out.Sources = append([]Source{}, s.settings.Sources...)
 	for _, d := range s.settings.Devices {
 		d.Apps = append([]AppChoice{}, d.Apps...)
@@ -334,6 +407,7 @@ func (s *Store) Settings() Settings {
 	}
 	for _, set := range s.settings.Sets {
 		set.Apps = append([]AppChoice{}, set.Apps...)
+		set.Patches = maps.Clone(set.Patches)
 		out.Sets = append(out.Sets, set)
 	}
 	maps.Copy(out.Overrides, s.settings.Overrides)
@@ -354,6 +428,10 @@ func (s *Store) SetPatchChoice(pkg string, enable, disable []string) error {
 	}
 	ov := s.settings.Overrides[pkg]
 	ov.Enable, ov.Disable = slices.Clone(enable), slices.Clone(disable)
+	ov.PatchSavedAt = 0
+	if len(enable)+len(disable) > 0 {
+		ov.PatchSavedAt = time.Now().Unix()
+	}
 	if len(ov.Enable) == 0 {
 		ov.Enable = nil
 	}
@@ -566,6 +644,11 @@ func (s *Store) Normalize(choices []AppChoice) ([]AppChoice, error) {
 
 // AddSet creates a set and gives it to the listed devices.
 func (s *Store) AddSet(name string, apps []AppChoice, devices []string) (AppSet, error) {
+	return s.AddSetPatches(name, apps, devices, nil)
+}
+
+// AddSetPatches is AddSet for a set that starts out with patch choices of its own.
+func (s *Store) AddSetPatches(name string, apps []AppChoice, devices []string, choices map[string]*PatchChoice) (AppSet, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 60 {
 		return AppSet{}, errors.New("a set needs a name of 1-60 characters")
@@ -587,7 +670,7 @@ func (s *Store) AddSet(name string, apps []AppChoice, devices []string) (AppSet,
 	for n := 2; s.setIndex(id) >= 0; n++ {
 		id = fmt.Sprintf("%s-%d", base, n)
 	}
-	set := AppSet{ID: id, Name: name, Apps: list}
+	set := AppSet{ID: id, Name: name, Apps: list, Patches: mergeChoices(nil, list, choices)}
 	s.settings.Sets = append(s.settings.Sets, set)
 	if err := s.settings.Assign(id, devices); err != nil {
 		s.settings.Sets = s.settings.Sets[:len(s.settings.Sets)-1]
@@ -599,6 +682,13 @@ func (s *Store) AddSet(name string, apps []AppChoice, devices []string) (AppSet,
 // UpdateSet changes a set's name and apps; devices (when not nil) becomes the exact list of
 // devices that use it.
 func (s *Store) UpdateSet(id, name string, apps []AppChoice, devices *[]string) error {
+	return s.UpdateSetPatches(id, name, apps, devices, nil)
+}
+
+// UpdateSetPatches is UpdateSet that also changes the set's own patch choices, in the same write:
+// a package mapped to a choice gets that choice, one mapped to nil goes back to the app's default,
+// and one not mentioned is left alone. Choices for apps no longer in the set are dropped.
+func (s *Store) UpdateSetPatches(id, name string, apps []AppChoice, devices *[]string, choices map[string]*PatchChoice) error {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 60 {
 		return errors.New("a set needs a name of 1-60 characters")
@@ -621,8 +711,28 @@ func (s *Store) UpdateSet(id, name string, apps []AppChoice, devices *[]string) 
 			return err
 		}
 	}
-	s.settings.Sets[i].Name, s.settings.Sets[i].Apps = name, list
+	set := &s.settings.Sets[i]
+	set.Name, set.Apps = name, list
+	set.Patches = mergeChoices(set.Patches, list, choices)
 	return s.write("settings.json", s.settings)
+}
+
+func mergeChoices(cur map[string]PatchChoice, apps []AppChoice, change map[string]*PatchChoice) map[string]PatchChoice {
+	out := map[string]PatchChoice{}
+	for _, a := range apps {
+		c, mentioned := change[a.Package]
+		switch old, had := cur[a.Package]; {
+		case mentioned && c != nil:
+			v := PatchChoice{Enable: slices.Clone(c.Enable), Disable: slices.Clone(c.Disable), SavedAt: time.Now().Unix()}
+			out[a.Package] = v
+		case !mentioned && had:
+			out[a.Package] = old
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // RemoveSet deletes a set and takes it off every device (nothing is uninstalled).
@@ -1007,4 +1117,97 @@ func (s *Store) SetLastProfile(p string) error {
 	}
 	s.state.LastProfile = p
 	return s.write("state.json", s.state)
+}
+
+// ---- when patches appeared ----
+
+type patchSeen struct {
+	First int64 `json:"first"` // unix seconds; 0 = it was already there when we started looking
+	Last  int64 `json:"last"`
+}
+
+// patchSeenFor is how long a patch name that has gone is remembered, so one that disappears for a
+// release or two does not come back looking new.
+const patchSeenFor = 90 * 24 * time.Hour
+
+// NotePatches records the patch names a source's bundle has now, by package ("*" for the ones that
+// fit any app). Everything in the first bundle seen for a package counts as having always been there.
+func (s *Store) NotePatches(source string, names map[string][]string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.PatchSeen == nil {
+		s.state.PatchSeen = map[string]map[string]map[string]*patchSeen{}
+	}
+	src := s.state.PatchSeen[source]
+	if src == nil {
+		src = map[string]map[string]*patchSeen{}
+		s.state.PatchSeen[source] = src
+	}
+	changed := false
+	for pkg, list := range names {
+		if len(list) == 0 {
+			continue
+		}
+		known, baseline := src[pkg], false
+		if known == nil {
+			known, baseline = map[string]*patchSeen{}, true
+			src[pkg] = known
+		}
+		for _, n := range list {
+			p := known[n]
+			switch {
+			case p == nil:
+				p = &patchSeen{Last: now.Unix()}
+				if !baseline {
+					p.First = now.Unix()
+				}
+				known[n], changed = p, true
+			case now.Unix()-p.Last > int64((24 * time.Hour).Seconds()): // a day's resolution is plenty; do not rewrite the file every run
+				p.Last, changed = now.Unix(), true
+			}
+		}
+		for n, p := range known {
+			if now.Unix()-p.Last > int64(patchSeenFor.Seconds()) && !slices.Contains(list, n) {
+				delete(known, n)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.write("state.json", s.state)
+}
+
+// PatchFirstSeen is when each patch that arrived after we started looking was first seen: source id
+// -> package -> name -> unix seconds.
+func (s *Store) PatchFirstSeen() map[string]map[string]map[string]int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]map[string]map[string]int64{}
+	for src, pkgs := range s.state.PatchSeen {
+		for pkg, names := range pkgs {
+			for n, p := range names {
+				if p.First == 0 {
+					continue
+				}
+				if out[src] == nil {
+					out[src] = map[string]map[string]int64{}
+				}
+				if out[src][pkg] == nil {
+					out[src][pkg] = map[string]int64{}
+				}
+				out[src][pkg][n] = p.First
+			}
+		}
+	}
+	return out
+}
+
+// AckKeystore dismisses the backup reminder for the keystore with this modification time.
+func (s *Store) AckKeystore(mtime int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.KeystoreAck = mtime
+	return s.write("settings.json", s.settings)
 }

@@ -22,11 +22,14 @@ import (
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
 
-// outputPath is where the patched APK for one app, version, patches release, CPU list and patch
-// source goes. The short hash keeps builds that differ only by CPU list or patch source apart.
-func (r *Runner) outputPath(pkg, version, tag, abiKey, srcID string) string {
+// outputPath is where the patched APK for one app, version, patches release, CPU list, patch
+// source and patch choice goes. The short hash keeps builds that differ only by the last three apart.
+func (r *Runner) outputPath(pkg, version, tag, abiKey, srcID, choice string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(abiKey + "|" + srcID))
+	if choice != "" {
+		_, _ = h.Write([]byte("|" + choice))
+	}
 	return filepath.Join(r.Cfg.Output(), fmt.Sprintf("%s-%s-%s-%s.apk",
 		pkg, safe(version), safe(tag), strconv.FormatUint(uint64(h.Sum32()), 16)))
 }
