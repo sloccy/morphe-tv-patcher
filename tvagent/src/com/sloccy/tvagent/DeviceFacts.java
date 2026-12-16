@@ -143,6 +143,10 @@ final class DeviceFacts {
         q.add("com.google.android.apps.tv.dreamx");
         q.add("com.google.android.tvlauncher");
         q.add("com.google.android.apps.tv.launcherx");
+        if (Build.VERSION.SDK_INT < 31) { // the screensavers of Android 11 TVs, such as the Shield
+            q.add("com.google.android.backdrop");
+            q.add("com.android.dreams.basic");
+        }
         try {
             Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
             for (android.content.pm.ResolveInfo ri : c.getPackageManager().queryIntentActivities(home, 0)) q.add(ri.activityInfo.packageName);

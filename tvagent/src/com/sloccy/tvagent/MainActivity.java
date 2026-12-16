@@ -385,6 +385,10 @@ public final class MainActivity extends Activity {
 
     /** The accesses that matter most, shared by the wizard and the settings. */
     private void permissionRows() {
+        if (!PuppetRules.silentUpdates(Build.VERSION.SDK_INT)) {
+            text("This TV is on Android " + Build.VERSION.RELEASE + ", which asks before every install and update. Switch on "
+                    + "“Operate the TV for you” and TV Patcher presses those for you; without it, someone has to press Install.", 17, Ui.WARN, false);
+        }
         for (String k : new String[]{"puppet", "install", "usage", "battery"}) {
             Accesses.Access a = Accesses.byKey(this, k);
             if (a != null) accessRow(a);

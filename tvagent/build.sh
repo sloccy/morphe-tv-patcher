@@ -41,11 +41,11 @@ JAR="$PLATFORM/android.jar"
 
 "$BT/aapt2" compile --dir res -o out/res.zip
 "$BT/aapt2" link -o out/base.apk -I "$JAR" --manifest AndroidManifest.xml out/res.zip \
-  --min-sdk-version 31 --target-sdk-version "$API" \
+  --min-sdk-version 30 --target-sdk-version "$API" \
   --version-code "$VERSION_CODE" --version-name "$VERSION_CODE"
 
 javac --release 11 -Xlint:-options -classpath "$JAR" -d out/classes src/com/sloccy/tvagent/*.java
-"$BT/d8" --release --min-api 31 --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
+"$BT/d8" --release --min-api 30 --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
 (cd out/dex && zip -q ../base.apk classes.dex)
 
 "$BT/zipalign" -f 4 out/base.apk out/aligned.apk

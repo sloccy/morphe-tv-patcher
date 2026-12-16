@@ -38,7 +38,7 @@ final class Scheduler {
         JobInfo.Builder b = new JobInfo.Builder(id, new ComponentName(c, CheckJob.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
         if (delayMs > 0) b.setMinimumLatency(delayMs);
-        else b.setExpedited(true);
+        else if (android.os.Build.VERSION.SDK_INT >= 31) Newer.expedite(b); // before 12 it is an ordinary job, which runs shortly
         js.schedule(b.build());
     }
 

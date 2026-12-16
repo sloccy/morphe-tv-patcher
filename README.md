@@ -54,6 +54,8 @@ and reports back. Nothing ever connects to the TV, so there is no port to find, 
 switched on and no pairing key that expires. (An earlier version pushed installs over wireless ADB; that was
 unreliable on TVs that sleep and has been removed. ADB is only ever something you run by hand for testing.)
 
+The app needs **Android 11 or newer**, which includes the NVIDIA Shield (see [On Android 11](#on-android-11-nvidia-shield)).
+
 **Set up a TV (once).**
 
 1. On the TV open its web browser and go to `tv.sloccy.com/d` (or `http://<server>:8093/d`, which needs
@@ -186,6 +188,19 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   `adb shell dumpsys package com.sloccy.tvagent | grep WRITE_SECURE` (`granted=true`); take it back with `pm revoke` on the same line.
 - **Troubleshooting.** `adb logcat -s TVPatcher` shows what the accessibility service sees and presses. Running
   `uiautomator dump` briefly unbinds every accessibility service, which looks like a crash loop in that log but is not.
+
+### On Android 11 (NVIDIA Shield)
+
+Shields run Android 11 (SHIELD Experience 9.x is NVIDIA's own version number). Updates with no screen are new in Android 12,
+so on an 11 TV **every install and update shows Android's confirmation**. Switch on **Operate the TV for you** and
+**Display over other apps** and TV Patcher presses it, while the TV is on and nobody is watching. The first one is pressed
+in front of you: open TV Patcher and press **Check now**, which is also how it learns that pressing works. The one-time
+"adopt" reinstall is skipped there, since it buys nothing.
+
+This is decided by the Android version alone. A TV on 12 or newer takes the silent path.
+
+For development: anything newer than API 30 goes in `tvagent/.../Newer.java`, behind a version check at the call site.
+`tvagent/check-min-sdk.sh` (run by CI) fails otherwise.
 
 **Trust.** The app downloads over plain HTTP on your LAN, so a fixed address on a trusted network is
 the assumption (the same one as the page). Each TV has its own token; the page can unpair it. A

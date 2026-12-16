@@ -103,15 +103,17 @@ final class Installer {
         PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         p.setAppPackageName(pkg);
         p.setSize(apk.length());
-        p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        // Android 12 added updates with no screen. Before that there is nothing to ask for, and every install is confirmed.
+        boolean mayBeSilent = PuppetRules.silentUpdates(android.os.Build.VERSION.SDK_INT);
+        if (mayBeSilent) Newer.noUserAction(p);
         // say it came from an app store, which is also how Android decides whether to restrict what an app may ask for
-        if (android.os.Build.VERSION.SDK_INT >= 33) p.setPackageSource(PackageInstaller.PACKAGE_SOURCE_STORE);
+        if (android.os.Build.VERSION.SDK_INT >= 33) Newer.fromStore(p);
         int session = pi.createSession(p);
         int token = TOKENS.incrementAndGet();
         Puppet.expect("install", pkg, labelOf(c, apk, pkg));
         Wait w = new Wait(launcher, log, session);
         WAITING.put(token, w);
-        log.line("install session " + session + " for " + pkg + ": " + apk.length() + " bytes, user action not required, token " + token);
+        log.line("install session " + session + " for " + pkg + ": " + apk.length() + " bytes, " + (mayBeSilent ? "user action not required" : "Android will ask") + ", token " + token);
         try {
             try (PackageInstaller.Session s = pi.openSession(session)) {
                 try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("base.apk", 0, apk.length())) {
@@ -190,7 +192,9 @@ final class Installer {
     private static PendingIntent callback(Context c, int token) {
         Intent i = new Intent(ACTION).setClass(c, ResultReceiver.class).putExtra("token", token);
         // mutable: the system adds the status, message and confirmation intent to it
-        return PendingIntent.getBroadcast(c, token, i, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        // (before Android 12 there is no flag for it: a PendingIntent is mutable unless it says otherwise)
+        int mutable = android.os.Build.VERSION.SDK_INT >= 31 ? Newer.mutableFlag() : 0;
+        return PendingIntent.getBroadcast(c, token, i, mutable | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     private static Result await(Wait w, int token, PackageInstaller pi) throws Exception {
@@ -220,7 +224,7 @@ final class Installer {
         w.log.line("system answered: status=" + status + " (" + name(status) + ") message=\"" + msg + "\" other=" + other
                 + " legacy=" + legacy + " session=" + i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1));
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            @SuppressWarnings("deprecation") // the typed form needs Android 13; this app runs on 12
+            @SuppressWarnings("deprecation") // the typed form needs Android 13; this app runs on 11
             Intent confirm = (Intent) i.getParcelableExtra(Intent.EXTRA_INTENT);
             boolean watching = w.launcher != null && !w.launcher.allowed();
             if (watching) w.log.line("someone is watching: not showing the confirmation over it, it waits until they are not");

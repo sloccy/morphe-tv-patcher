@@ -69,6 +69,7 @@ public class Main {
     p("label_other_name", PuppetRules.pickLabel(L("Usage access", "Energy optimization", "Display over other apps"), "battery optimi|energy optimi"));
     p("label_first_name_wins", PuppetRules.pickLabel(L("Energy optimization", "Battery optimization"), "battery optimi|energy optimi"));
     p("restricted_old_android", PuppetRules.restricted(31, 1));
+    for (int sdk : new int[]{30, 31, 32, 33, 34, 35}) p("silent_" + sdk, PuppetRules.silentUpdates(sdk));
     p("restricted_allowed", PuppetRules.restricted(34, 0));
     p("restricted_ignored", PuppetRules.restricted(34, 1));
     p("restricted_errored", PuppetRules.restricted(34, 2));
@@ -107,6 +108,7 @@ public class Main {
 		"restricted_old_android": "not applicable", "restricted_allowed": "allowed", "restricted_ignored": "blocked",
 		"restricted_errored": "blocked", "restricted_unknown": "unknown", "view_screen_off": "false", "view_playing": "true", "view_app_in_front": "true", "view_home_screen": "false",
 		"view_screensaver": "false", "view_settings": "false", "view_our_own_app": "false", "view_unknown_front_silent": "false",
+		"silent_30": "false", "silent_31": "true", "silent_32": "true", "silent_33": "true", "silent_34": "true", "silent_35": "true",
 		"readable_installer": "true", "readable_netflix": "false", "readable_tv_settings": "true",
 	}
 	seen := map[string]string{}

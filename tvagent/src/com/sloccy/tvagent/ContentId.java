@@ -4,7 +4,6 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -35,7 +34,7 @@ final class ContentId {
             }
         }
         // Go sorts the strings byte by byte; compare the UTF-8 the same way
-        lines.sort((a, b) -> Arrays.compareUnsigned(a, b));
+        lines.sort(ContentId::compareUnsigned);
         MessageDigest h = MessageDigest.getInstance("SHA-256");
         h.update(("apk-content\u0000" + lines.size() + "\n").getBytes(StandardCharsets.UTF_8));
         for (byte[] l : lines) {
@@ -44,6 +43,14 @@ final class ContentId {
         }
         h.update(("signer\u0000" + signerSha256).getBytes(StandardCharsets.UTF_8));
         return SCHEME + ":" + hex(h.digest());
+    }
+
+    // Arrays.compareUnsigned, which Android only has from 13
+    private static int compareUnsigned(byte[] a, byte[] b) {
+        for (int i = 0, n = Math.min(a.length, b.length); i < n; i++) {
+            if (a[i] != b[i]) return (a[i] & 0xff) - (b[i] & 0xff);
+        }
+        return a.length - b.length;
     }
 
     /** The v1 (JAR) signature files: rewritten on every signing, and they say nothing about what installs. */

@@ -151,6 +151,14 @@ final class PuppetRules {
         return "unknown";
     }
 
+    /**
+     * Whether this Android can update an app with no screen at all, for the app that installed it. New in Android 12 (API 31);
+     * before that every install is confirmed, by a person or the puppeteer.
+     */
+    static boolean silentUpdates(int sdk) {
+        return sdk >= 31;
+    }
+
     /** The first switch or checkbox that is off, or -1. */
     static int pickSwitchOff(List<Boolean> checkable, List<Boolean> checked) {
         for (int i = 0; i < checkable.size(); i++) {

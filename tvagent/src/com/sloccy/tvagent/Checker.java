@@ -320,6 +320,10 @@ final class Checker {
         try {
             String by = pm.getInstallSourceInfo(ip).getInstallingPackageName();
             int sdk = android.os.Build.VERSION.SDK_INT;
+            if (!PuppetRules.silentUpdates(sdk)) {
+                log.line("    silent update expected: false (this TV is on Android " + android.os.Build.VERSION.RELEASE + ", which asks before every update)");
+                return;
+            }
             int need = sdk >= 36 ? 34 : sdk >= 35 ? 33 : sdk >= 34 ? 31 : sdk >= 33 ? 30 : 29;
             int target = arc.applicationInfo == null ? 0 : arc.applicationInfo.targetSdkVersion;
             boolean self = ctx.getPackageName().equals(by);
@@ -644,6 +648,8 @@ final class Checker {
 
     /** Whether to reinstall an up-to-date app once so that TV Patcher becomes its installer. Needs the puppeteer, once per app. */
     private boolean shouldAdopt(String installedPkg, String pkg) {
+        // where every update asks anyway, being the installer buys nothing
+        if (!PuppetRules.silentUpdates(android.os.Build.VERSION.SDK_INT)) return false;
         // adopting means a confirmation per app, so it waits until the puppeteer has proved it can press them
         if (!Puppet.connected || prefs.getLong("puppet_pressed_at", 0) == 0 || !prefs.get("adopted_" + pkg).isEmpty()) return false;
         try {

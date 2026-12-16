@@ -96,7 +96,7 @@ public final class PuppetService extends AccessibilityService {
             }
         };
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
-        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(screenOn, f, Context.RECEIVER_NOT_EXPORTED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) Newer.registerNotExported(this, screenOn, f);
         else registerReceiver(screenOn, f);
     }
 
@@ -328,7 +328,7 @@ public final class PuppetService extends AccessibilityService {
                 if (queue != null && qi == task && qi < queue.size() && !queue.get(qi).granted.test(this)
                         && android.os.Build.VERSION.SDK_INT >= 33) {
                     Puppet.line("  not changed yet: pressing OK on the focused row");
-                    performGlobalAction(GLOBAL_ACTION_DPAD_CENTER);
+                    Newer.pressOk(this);
                 }
             } catch (Throwable e) {
                 Puppet.line("  OK press failed: " + e);
@@ -527,7 +527,7 @@ public final class PuppetService extends AccessibilityService {
      */
     private void moveDown(Snap s) {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
-            for (int i = 0; i < 3; i++) main.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_DPAD_DOWN), i * 90L);
+            for (int i = 0; i < 3; i++) main.postDelayed(() -> Newer.pressDown(this), i * 90L);
         } else if (s.scrollable != null) {
             s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
         }

@@ -105,6 +105,14 @@ jobs:
           fi
           tvagent/build.sh
 
+      # The app installs on Android 11 (NVIDIA Shield); a call to anything newer would only show up as a crash there.
+      - name: Nothing newer than Android 11 outside Newer.java
+        run: |
+          for p in android-30 android-35; do
+            [ -f "$ANDROID_HOME/platforms/$p/android.jar" ] || { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;$p" >/dev/null
+          done
+          tvagent/check-min-sdk.sh
+
       - name: Check the APK is the app (package, permissions, version)
         run: TVAGENT_APK="$PWD/tvagent/out/tvagent.apk" go test -count=1 -run TestTheBuiltAPKIsTheAgent -v ./internal/agentapi
 
