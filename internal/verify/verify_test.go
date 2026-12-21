@@ -163,6 +163,23 @@ func TestCheckRules(t *testing.T) {
 		{"apkpure unpinned", func(*Facts) {}, "apkpure", "", KindUnpinned, false},
 		{"dropfolder unpinned ok", func(*Facts) {}, "dropfolder", "", "", false},
 	}
+	// Netflix: the patches say "X build N", newer APKs carry N only as the version code.
+	for _, c := range []struct {
+		name, have string
+		code       uint32
+		ok         bool
+	}{
+		{"build in version name", "13.2.2 build 27250", 0, true},
+		{"build in version code", "13.2.2", 27250, true},
+		{"other build", "13.2.2", 27251, false},
+		{"other version", "13.2.3", 27250, false},
+	} {
+		f, w := facts(), want("apkmirror", "")
+		f.Version, f.VersionCode, w.Version = c.have, c.code, "13.2.2 build 27250"
+		if err := Check(f, w); (err == nil) != c.ok {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+	}
 	for _, c := range cases {
 		f := facts()
 		c.mod(f)

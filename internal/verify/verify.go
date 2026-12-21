@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,7 @@ type Want struct {
 type Facts struct {
 	Package     string
 	Version     string
+	VersionCode uint32
 	Leanback    bool
 	ABIs        map[string]bool
 	Signer      string
@@ -240,7 +242,7 @@ func Inspect(ctx context.Context, path string) (*Facts, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Facts{Package: m.Package, Version: m.VersionName, Leanback: m.Leanback, ABIs: abis,
+	f := &Facts{Package: m.Package, Version: m.VersionName, VersionCode: m.VersionCode, Leanback: m.Leanback, ABIs: abis,
 		Signer: signer, SignerOK: ok, SignerNotes: notes}
 	bad, why, err := checkSplits(ctx, dir, splits, signer)
 	if err != nil {
@@ -321,6 +323,19 @@ func extract(f *zip.File, dest string) error {
 	return err
 }
 
+var buildSuffix = regexp.MustCompile(`^(.+) build (\d+)$`)
+
+// versionMatches reports whether a file is the wanted version. Patches name Netflix builds
+// "13.2.2 build 27250", but newer APKs carry only "13.2.2" as the version name and the build
+// number as the version code.
+func versionMatches(have string, code uint32, want string) bool {
+	if have == want {
+		return true
+	}
+	m := buildSuffix.FindStringSubmatch(want)
+	return len(m) == 3 && have == m[1] && strconv.FormatUint(uint64(code), 10) == m[2]
+}
+
 // Check applies the rules to facts. pinned is the signer on record (may be empty).
 func Check(f *Facts, w Want) error {
 	pkg, version, source, pinned := w.Package, w.Version, w.Source, w.Pinned
@@ -328,8 +343,8 @@ func Check(f *Facts, w Want) error {
 	switch {
 	case f.Package != pkg:
 		return &Error{KindPackage, fmt.Sprintf("%s != %s", f.Package, pkg)}
-	case f.Version != version:
-		return &Error{KindVersion, fmt.Sprintf("%s != %s", f.Version, version)}
+	case !versionMatches(f.Version, f.VersionCode, version):
+		return &Error{KindVersion, fmt.Sprintf("%s (code %d) != %s", f.Version, f.VersionCode, version)}
 	case !f.Leanback && !w.AllowPhone:
 		return &Error{KindLeanback, "no Android TV launcher activity (phone build?)"}
 	case !archOK:
@@ -361,7 +376,7 @@ func Verify(ctx context.Context, path string, w Want) (*Verified, error) {
 	rank, _ := abi.Rank(f.ABIs, w.ABIs)
 	have := keys(f.ABIs)
 	sort.Strings(have)
-	return &Verified{Path: path, Source: w.Source, Signer: f.Signer, Package: f.Package, Version: f.Version, Rank: rank, ABIs: have}, nil
+	return &Verified{Path: path, Source: w.Source, Signer: f.Signer, Package: f.Package, Version: w.Version, Rank: rank, ABIs: have}, nil
 }
 
 func keys(m map[string]bool) []string {
