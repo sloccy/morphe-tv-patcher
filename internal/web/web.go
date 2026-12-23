@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -42,6 +43,7 @@ type Backend interface {
 	RefreshLists(ctx context.Context)
 	Warnings() []runner.Problem // apps saved devices are known not to be able to run (no network)
 	Learning() runner.Learning  // CPU checks still running in the background
+	AddFile(ctx context.Context, pkg, ext string, body io.Reader) (version string, err error)
 }
 
 // Notifier is the message channel the page can test.
@@ -70,7 +72,10 @@ type Server struct {
 	saving sync.Mutex // one change to apps or sets is checked at a time
 }
 
-const maxBody = 64 << 10
+const (
+	maxBody = 64 << 10
+	maxFile = 1 << 30 // an app file added by hand
+)
 
 // Handler returns the routed, guarded handler.
 func (s *Server) Handler() http.Handler {
@@ -89,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/sets/{id}", s.exclusive(s.updateSet))
 	mux.HandleFunc("DELETE /api/sets/{id}", s.removeSet)
 	mux.HandleFunc("PUT /api/apps/{pkg}/patches", s.exclusive(s.setPatches))
+	mux.HandleFunc("POST /api/apps/{pkg}/file", s.addFile)
 	mux.HandleFunc("POST /api/keystore/ack", s.ackKeystore)
 	mux.HandleFunc("POST /api/sources", s.addSource)
 	mux.HandleFunc("DELETE /api/sources/{id}", s.removeSource)
@@ -136,11 +142,16 @@ func (s *Server) guard(next http.Handler) http.Handler {
 					return
 				}
 			}
-			if r.Method != http.MethodDelete && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-				http.Error(w, "content type must be application/json", http.StatusUnsupportedMediaType)
+			kind, limit := "application/json", int64(maxBody)
+			// Like JSON, this type cannot be sent cross-origin without a preflight.
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/apps/") && strings.HasSuffix(r.URL.Path, "/file") {
+				kind, limit = "application/octet-stream", maxFile
+			}
+			if r.Method != http.MethodDelete && !strings.HasPrefix(r.Header.Get("Content-Type"), kind) {
+				http.Error(w, "content type must be "+kind, http.StatusUnsupportedMediaType)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -178,6 +189,19 @@ func (s *Server) exclusive(h http.HandlerFunc) http.HandlerFunc {
 		defer s.saving.Unlock()
 		h(w, r)
 	}
+}
+
+// addFile takes an app file the user downloaded themselves, then runs so the TVs get it.
+func (s *Server) addFile(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w) // the server's limits are for small requests
+	_ = rc.SetReadDeadline(time.Now().Add(15 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(20 * time.Minute))
+	version, err := s.Backend.AddFile(r.Context(), r.PathValue("pkg"), path.Ext(r.URL.Query().Get("name")), r.Body)
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": version, "started": s.Backend.Trigger(runner.Options{Manual: true})})
 }
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {

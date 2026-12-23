@@ -33,7 +33,12 @@ type Gate struct {
 	nextAt       time.Time
 	blockedUntil time.Time
 	strikes      int
+	challenges   int // challenged requests in a row
 }
+
+// challengeLimit is how many requests in a row can meet a browser check before it is taken to be
+// about us rather than about those pages.
+const challengeLimit = 6
 
 // NewGate returns a gate with the given spacing and first cool-down.
 func NewGate(minGap, cooldown time.Duration) *Gate {
@@ -134,9 +139,16 @@ func (g *Gate) release(err error) {
 		gap += time.Duration(rand.Int64N(int64(gap) + 1)) //nolint:gosec // jitter, not security
 	}
 	g.nextAt = time.Now().Add(gap)
+	if errors.Is(err, ErrChallenge) {
+		g.challenges++
+	} else {
+		g.challenges = 0
+	}
 	switch {
 	case err == nil:
 		g.strikes = 0
+	case errors.Is(err, ErrChallenge) && g.challenges < challengeLimit:
+		// one app's pages; everything else stays reachable
 	case errors.Is(err, ErrBlocked):
 		cool := g.Cooldown << min(g.strikes, 10)
 		if g.MaxCool > 0 && cool > g.MaxCool {

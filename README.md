@@ -346,6 +346,12 @@ turns out to be a different version or CPU is remembered so it is not downloaded
 variant is tried (at most 3 downloads per app per run). When nothing fits, the message lists what the
 release offered and the page is kept in `/data/work/debug/<package>.html`.
 
+**When a download fails.** APKMirror puts a browser check on some apps' pages, and a few apps are not
+there at all; neither can be solved from the server. Under **Last run** on the web page, a failed app
+has a link to the APKMirror page: download it in your own browser and add the file with the picker
+beside the link. It is checked on arrival (package, version, TV build, signature), put in the drop
+folder, and a run starts. Anyone who can reach the web page can do this, as with adding a patch source.
+
 Which CPU builds an app offers is learned in the background, one app at a time, only for apps you selected. Saving waits a few seconds for it; anything still unknown is saved anyway and shows up as a warning on the TV if it turns out the TV cannot run it. The page says "Checking which CPUs…" while this runs.
 
 The APKMirror page for an app is found automatically (search by package name, an Android TV page

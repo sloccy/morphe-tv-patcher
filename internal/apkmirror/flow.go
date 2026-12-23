@@ -147,28 +147,36 @@ func releaseCores(t patches.Target) []string {
 	return cores
 }
 
-// appReleases returns the release links for a version from the first of the app's pages that has
-// any, best first.
+// releasePages is how far back the release listing is read (about 30 releases a page).
+const releasePages = 3
+
+// appReleases returns the release links for a version from the app's release listing, best first,
+// reading newest-first until a page has some. The listing, not the app's own page: that one shows
+// only the newest few releases and has no further pages.
 func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target) ([]string, error) {
-	for page := 1; page <= 3; page++ {
+	category := url.QueryEscape(slug[strings.LastIndex(slug, "/")+1:])
+	for page := 1; page <= releasePages; page++ {
 		c.pause(ctx, 2*time.Second, 6*time.Second)
-		u := fmt.Sprintf("%s/apk/%s/", c.base(), slug)
+		u := fmt.Sprintf("%s/uploads/?appcategory=%s", c.base(), category)
 		if page > 1 {
-			u += fmt.Sprintf("page/%d/", page)
+			u = fmt.Sprintf("%s/uploads/page/%d/?appcategory=%s", c.base(), page, category)
 		}
-		app, err := c.F.Page(ctx, u, c.base()+"/")
+		list, err := c.F.Page(ctx, u, c.base()+"/")
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				break
 			}
 			return nil, err
 		}
-		hrefs := make([]string, 0, 32)
-		for _, a := range find(app.Doc, isA) {
+		hrefs := make([]string, 0, 64)
+		for _, a := range find(list.Doc, isA) {
 			h, _, _ := strings.Cut(attr(a, "href"), "#")
-			if strings.Contains(h, "/"+slug+"/") {
+			if strings.HasPrefix(h, "/apk/"+slug+"/") { // the sidebar lists other apps' releases
 				hrefs = append(hrefs, h)
 			}
+		}
+		if len(hrefs) == 0 {
+			break // past the last page
 		}
 		if found := pickReleases(hrefs, releaseCores(t)); len(found) > 0 {
 			for i, h := range found {
@@ -181,7 +189,7 @@ func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target)
 }
 
 // FindRelease finds the release page for a version under an app page. The URL is guessed
-// first; if that 404s the app's own page is searched (release URLs often differ from the
+// first; if that 404s the app's release listing is searched (release URLs often differ from the
 // app's slug, e.g. Prime Video).
 func (c *Client) FindRelease(ctx context.Context, slug, version string) (string, *Page, error) {
 	return c.findRelease(ctx, slug, patches.ParseTarget(version))
@@ -561,7 +569,7 @@ func tokens(pkg, name string) []string {
 	for _, w := range regexp.MustCompile(`[A-Za-z0-9]+`).FindAllString(name, -1) {
 		add(w)
 	}
-	for seg := range strings.SplitSeq(pkg, ".") {
+	for _, seg := range regexp.MustCompile(`[A-Za-z0-9]+`).FindAllString(pkg, -1) { // mitele_xdk is two words
 		if len(seg) >= 4 {
 			add(seg)
 		}
@@ -600,14 +608,20 @@ func (c *Client) Candidates(ctx context.Context, pkg, name string) ([]string, er
 	toks := tokens(pkg, name)
 	seen := map[string]bool{}
 	var tv, other []string
-	for _, a := range find(p.Doc, isA) {
+	// the results column only: the sidebar's popular apps (all of google-inc's among them) are on
+	// every page
+	results := first(p.Doc, func(n *html.Node) bool { return attr(n, "id") == "content" })
+	if results == nil {
+		results = p.Doc
+	}
+	for _, a := range find(results, isA) {
 		m := regexp.MustCompile(`^/apk/([^/]+/[^/]+)/`).FindStringSubmatch(attr(a, "href"))
 		if len(m) == 0 || seen[m[1]] {
 			continue
 		}
 		seen[m[1]] = true
 		if !matches(m[1], toks) {
-			continue // sidebar noise (trending apps) shows up in every search
+			continue
 		}
 		if strings.Contains(m[1], "android-tv") {
 			tv = append(tv, m[1])

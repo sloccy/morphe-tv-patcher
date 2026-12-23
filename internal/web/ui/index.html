@@ -58,6 +58,8 @@
   .app { display: flex; gap: 8px; align-items: flex-start; padding: 4px 8px; border-radius: 7px; }
   .app:hover { background: var(--chip); }
   .app input { margin-top: 4px; }
+  .getfile { color: var(--text); }
+  .getfile a { color: var(--accent); }
   .app label { cursor: pointer; display: block; }
   .app.locked { opacity: .75; }
   .meta { color: var(--muted); font-size: 12.5px; display: block; }
@@ -577,8 +579,30 @@ function deviceCard(dev) {
     patchesFrom(dev),
     last.length ? det("last:" + dev.id, failed > 0, false, { class: "sub-details" },
       h("span", {}, h("strong", {}, "Last run: "), failed ? plural(last.length - failed, "ok", "ok") + ", " + failed + " failed" : plural(last.length, "result", "results") + ", all ok"),
-      h("ul", { class: "list" }, last.map(r => h("li", { class: r.ok ? "ok" : "bad" }, r.message)))) : null,
+      h("ul", { class: "list" }, last.map(r => h("li", { class: r.ok ? "ok" : "bad" }, r.message, r.get ? getFile(dev, r) : null)))) : null,
     warnings.length || planNotes.length ? h("ul", { class: "list" }, planNotes, warnings.map(w => h("li", { class: "warn" }, "Won't be installed: " + w.reason))) : null);
+}
+
+// An app the server could not download: get it in this browser, then hand the file over.
+function getFile(dev, r) {
+  const scope = "file:" + dev.id + ":" + r.package;
+  return h("div", { class: "getfile" },
+    h("div", { class: "row gap-top" },
+      h("a", { href: r.get, target: "_blank", rel: "noopener noreferrer" }, "Download it from APKMirror"),
+      h("span", { class: "sub" }, "then add the file:"),
+      h("input", { type: "file", id: "add-" + scope, accept: ".apk,.apkm,.xapk,.apks", "aria-label": "Add the downloaded file for " + r.name,
+        disabled: busy.has(scope), onchange: ev => ev.target.files[0] && doAddFile(scope, r.package, ev.target.files[0]) })),
+    msgLine(scope));
+}
+
+async function doAddFile(scope, pkg, file) {
+  await act({ key: scope, scope, progress: "Uploading and checking " + file.name + "…", run: async () => {
+    const res = await fetch("/api/apps/" + encodeURIComponent(pkg) + "/file?name=" + encodeURIComponent(file.name),
+      { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* empty body */ }
+    if (!res.ok) throw new Error(data.error || ("The server answered HTTP " + res.status));
+  }, ok: "The file checks out. It is installed by the run that just started, or the next one.", sticky: true });
 }
 
 async function doSave(dev) {

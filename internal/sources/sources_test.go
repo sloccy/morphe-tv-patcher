@@ -334,3 +334,42 @@ func TestAWrongBuildIsRememberedAndNotWanted(t *testing.T) {
 		t.Errorf("still rejected: %q", later)
 	}
 }
+
+func TestAddKeepsOnlyAFileThatVerifies(t *testing.T) {
+	r := newRig(t)
+	a := App{Package: "com.x"}
+	dir := filepath.Join(r.env.InputDir, "com.x")
+	left := func() []string {
+		var out []string
+		_ = filepath.WalkDir(r.env.InputDir, func(p string, d os.DirEntry, _ error) error {
+			if d != nil && !d.IsDir() {
+				out = append(out, filepath.Base(p))
+			}
+			return nil
+		})
+		return out
+	}
+	if _, err := Add(context.Background(), r.env, a, []Wanted{{Version: "1.0"}}, ".exe", strings.NewReader("x")); err == nil {
+		t.Error("an .exe is not an app file")
+	}
+	r.env.Verify = func(_ context.Context, _ string, w verify.Want) (*verify.Verified, error) {
+		if w.Version != "2.0" {
+			return nil, &verify.Error{Kind: verify.KindVersion, Msg: "2.0 != " + w.Version}
+		}
+		return &verify.Verified{}, nil
+	}
+	_, err := Add(context.Background(), r.env, a, []Wanted{{Version: "1.0"}}, ".apkm", strings.NewReader("x"))
+	if err == nil || len(left()) != 0 {
+		t.Errorf("a wrong version must not be kept: %v %v", err, left())
+	}
+	got, err := Add(context.Background(), r.env, a, []Wanted{{Version: "1.0"}, {Version: "2.0"}}, ".APKM", strings.NewReader("x"))
+	if err != nil || got != "2.0" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if names := left(); len(names) != 1 || filepath.Dir(filepath.Join(dir, names[0])) != dir {
+		t.Errorf("%v", names)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "added-2-0.apkm")); err != nil {
+		t.Error(err)
+	}
+}

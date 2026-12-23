@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,8 +73,8 @@ func mirror(t *testing.T, gate func(w http.ResponseWriter, r *http.Request) bool
 		switch {
 		case r.URL.Path == "/":
 			_, _ = fmt.Fprint(w, "<html><title>APKMirror</title></html>")
-		case r.URL.Path == "/apk/"+slug+"/":
-			_, _ = fmt.Fprintf(w, `<html><title>app</title><a href="%s">6.23.23</a><a href="/apk/%s/x-6-24-8-release/">new</a></html>`, relPath, slug)
+		case r.URL.Path == "/uploads/" && r.URL.Query().Get("appcategory") == path.Base(slug):
+			_, _ = fmt.Fprintf(w, `<html><title>uploads</title><a href="%s">6.23.23</a><a href="/apk/%s/x-6-24-8-release/">new</a></html>`, relPath, slug)
 		case r.URL.Path == relPath:
 			_, _ = fmt.Fprint(w, release)
 		case r.URL.Path == vhref:
@@ -306,7 +307,10 @@ func TestReleaseLookupVariants(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/apk/" + c.slug + "/":
+			// the version is old enough to be on the second page of the listing
+			case "/uploads/":
+				_, _ = fmt.Fprint(w, appPage("/apk/"+c.slug+"/other-2-0-release/"))
+			case "/uploads/page/2/":
 				_, _ = fmt.Fprint(w, appPage(c.href, "/apk/"+c.slug+"/other-1-0-release/"))
 			case c.href:
 				_, _ = fmt.Fprint(w, "<title>release</title>"+c.slug)
@@ -321,6 +325,18 @@ func TestReleaseLookupVariants(t *testing.T) {
 		if err != nil || !strings.HasSuffix(u, c.href) || p == nil {
 			t.Errorf("%s: %q %v", c.name, u, err)
 		}
+	}
+}
+
+func TestSearchIgnoresTheSidebar(t *testing.T) {
+	f := releaseSite(t, "")
+	f.pages["https://m.test/?post_type=app_release&s=com.google.android.youtube.tv&searchtype=apk"] = `
+		<div id="content"><a href="/apk/google-inc/youtube-for-android-tv-android-tv/x-release/">r</a></div>
+		<div id="sidebar"><a href="/apk/google-inc/google-play-store/y-release/">popular</a></div>`
+	c := &Client{F: f, Base: "https://m.test", Sleep: noSleep}
+	got, err := c.Candidates(context.Background(), "com.google.android.youtube.tv", "YouTube (Android TV)")
+	if err != nil || len(got) != 1 || got[0] != "google-inc/youtube-for-android-tv-android-tv" {
+		t.Errorf("%v %v", got, err)
 	}
 }
 
@@ -589,7 +605,7 @@ func TestAnotherReleaseOfTheSameVersionIsTried(t *testing.T) {
 	const version = "13.2.2 build 27250"
 	second := "https://m.test/apk/p/app/app-13-2-2-build-27250-release/"
 	f := releaseSite(t, relRow("/v/27249", "13.2.2", "27249"), "27250")
-	f.pages["https://m.test/apk/p/app/"] = `<a href="/apk/p/app/app-13-2-2-release/">x</a><a href="/apk/p/app/app-13-2-2-build-27250-release/">y</a>`
+	f.pages["https://m.test/uploads/?appcategory=app"] = `<a href="/apk/p/app/app-13-2-2-release/">x</a><a href="/apk/p/app/app-13-2-2-build-27250-release/">y</a>`
 	f.pages[second] = "<html>" + relRow("/v/27250", "13.2.2", "27250") + " com.x</html>"
 	res, err := fetchFrom(f, AppRequest{Version: version, DestDir: t.TempDir()})
 	if err != nil || res.ReleaseURL != second || f.files != 1 {

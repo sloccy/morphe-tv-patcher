@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,14 @@ type fakeBackend struct {
 	learning  runner.Learning
 	hold      chan struct{} // when set, Compat blocks until it is closed
 	compatN   atomic.Int32
+}
+
+func (f *fakeBackend) AddFile(_ context.Context, pkg, ext string, body io.Reader) (string, error) {
+	b, _ := io.ReadAll(body)
+	if string(b) != "app" || ext != ".apkm" {
+		return "", fmt.Errorf("%s: bad file", pkg)
+	}
+	return "1.0", nil
 }
 
 func (f *fakeBackend) Warnings() []runner.Problem { return f.warnings }
@@ -1161,5 +1170,26 @@ func TestKeystoreReminderStaysUntilDismissedAndComesBackForANewKey(t *testing.T)
 	}
 	if !has() {
 		t.Fatal("a new keystore must be reminded about")
+	}
+}
+
+func TestAddFile(t *testing.T) {
+	srv, _, fb := setup(t)
+	octet := map[string]string{"Content-Type": "application/octet-stream"}
+	if code, b := do(t, srv, "POST", "/api/apps/com.x/file?name=a.apkm", "app", octet); code != 200 || !strings.Contains(b, `"version":"1.0"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if len(fb.triggered) != 1 {
+		t.Errorf("a run should start: %v", fb.triggered)
+	}
+	if code, b := do(t, srv, "POST", "/api/apps/com.x/file?name=a.apkm", "nope", octet); code != 422 || !strings.Contains(b, "bad file") {
+		t.Errorf("%d %s", code, b)
+	}
+	// a form on another site can post text/plain without a preflight
+	if code, _ := do(t, srv, "POST", "/api/apps/com.x/file?name=a.apkm", "app", map[string]string{"Content-Type": "text/plain"}); code != 415 {
+		t.Errorf("want 415, got %d", code)
+	}
+	if code, _ := do(t, srv, "POST", "/api/run", "x", octet); code != 415 {
+		t.Errorf("only the file route takes a raw body, got %d", code)
 	}
 }

@@ -23,6 +23,9 @@ import (
 var (
 	// ErrBlocked: Cloudflare challenge or rate limit. Temporary; try another route or wait.
 	ErrBlocked = errors.New("blocked by Cloudflare or rate limit")
+	// ErrChallenge is the kind of ErrBlocked where Cloudflare wants a browser check on a page. It
+	// is put on particular apps' pages, so it says nothing about the rest of the site.
+	ErrChallenge = fmt.Errorf("%w: a browser check is required for this page", ErrBlocked)
 	// ErrNotFound: APKMirror does not have this page/version (yet).
 	ErrNotFound = errors.New("not found on APKMirror")
 	// ErrNoBuild: the release exists but none of its builds runs on this device's CPU (it is
@@ -63,7 +66,9 @@ func classify(url string, status int, raw string) error {
 		head = head[:3000]
 	}
 	switch {
-	case status == 403 || status == 429 || status == 503 || strings.Contains(head, "Just a moment..."):
+	case strings.Contains(head, "Just a moment..."):
+		return fmt.Errorf("%w: %s (HTTP %d)", ErrChallenge, url, status)
+	case status == 403 || status == 429 || status == 503:
 		return fmt.Errorf("%w: %s (HTTP %d)", ErrBlocked, url, status)
 	case status == 404:
 		return fmt.Errorf("%w: %s", ErrNotFound, url)
@@ -282,6 +287,9 @@ func (f *Flare) Page(ctx context.Context, url, referer string) (*Page, error) {
 	}
 	r, err := flaresolverr.Solve(ctx, f.hc, f.URL, url)
 	if err != nil {
+		if strings.Contains(err.Error(), "challenge") {
+			return nil, fmt.Errorf("%w: %w", ErrChallenge, err)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrBlocked, err)
 	}
 	f.absorb(r)

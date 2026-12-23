@@ -79,7 +79,11 @@ func (v Variant) String() string {
 	if v.Code != 0 {
 		code = strconv.FormatUint(uint64(v.Code), 10)
 	}
-	return fmt.Sprintf("%s/%s %s %s", v.Label, code, v.Type, arch)
+	needs := ""
+	if v.MinAPI > 0 {
+		needs = fmt.Sprintf(" API %d+", v.MinAPI)
+	}
+	return fmt.Sprintf("%s/%s %s %s%s", v.Label, code, v.Type, arch, needs)
 }
 
 func describe(rows []Variant) string {
@@ -170,7 +174,8 @@ func candidates(rel *Page, rows []Variant, t patches.Target, sdk int, abis []str
 	case otherBuild > 0 && tooNew == 0:
 		return nil, fmt.Errorf("%w: no build of %s with version code %v; the release offers %s", ErrUnavailable, t.Name, t.Codes, describe(rows))
 	}
-	return nil, fmt.Errorf("%w: no compatible variant (BUNDLE or APK for %v, Android %d) on the release page (title %q)", ErrNotFound, abi.Normalize(abis), sdk, title)
+	return nil, fmt.Errorf("%w: no compatible variant (BUNDLE or APK for %v, Android API %d) on the release page (title %q); it offers %s",
+		ErrNotFound, abi.Normalize(abis), sdk, title, describe(rows))
 }
 
 // PickVariant is the page of the first candidate for a version.

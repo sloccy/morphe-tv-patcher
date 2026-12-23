@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -42,6 +43,8 @@ type Deps struct {
 	Fetch       func(ctx context.Context, a sources.App, sdk int) (*sources.Fetched, error)
 	Patch       func(ctx context.Context, o morphe.Options) error
 	PackageOf   func(path string) (string, error)
+	// Add checks a file the user supplied and keeps it in the app's drop folder.
+	Add func(ctx context.Context, a sources.App, wanted []sources.Wanted, ext string, r io.Reader) (string, error)
 }
 
 // Options select what a run does.
@@ -70,6 +73,7 @@ type Result struct {
 	To      string    `json:"-"`       // an install: the version now on the TV
 	Patches string    `json:"-"`       // an install: the patches release it was built with
 	Message string    `json:"message"`
+	Get     string    `json:"get,omitempty"` // the file could not be downloaded: where to get it by hand
 	At      time.Time `json:"at"`
 }
 
@@ -633,12 +637,14 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		}
 		alert := r.noteFailure(pkg, err, fe != nil && fe.Fatal)
 		n := r.Store.App(pkg).FetchFailures
-		msg := fmt.Sprintf("%s: cannot get %s (%d cycle%s in a row): %v. Drop the .apkm into %s/ (newest supported version; no fallback to older)",
+		msg := fmt.Sprintf("%s: cannot get %s (%d cycle%s in a row): %v. Add the file on the web page, or drop it into %s/ (newest supported version; no fallback to older)",
 			name, newest, n, plural(n), err, filepath.Join(r.Cfg.Input(), pkg))
+		get := r.getURL(pkg, newest, ov.APKMirror)
 		for i, c := range gc {
 			x := res(c, false, msg)
 			x.Alert = alert && i == 0 // one message per app and CPU group, not per device
 			x.Short = fmt.Sprintf("%s: cannot download %s", name, newest)
+			x.Get = get
 			out = append(out, x)
 		}
 		return out

@@ -68,6 +68,31 @@ func TestGateBlockClosesForEveryoneAndGrows(t *testing.T) {
 	}
 }
 
+func TestGateChallengeClosesOnlyWhenPersistent(t *testing.T) {
+	g := NewGate(0, time.Minute)
+	turn := func(err error) {
+		t.Helper()
+		if e := g.acquire(context.Background(), Background); e != nil {
+			t.Fatal(e)
+		}
+		g.release(err)
+	}
+	for range challengeLimit - 1 {
+		turn(ErrChallenge)
+	}
+	turn(nil) // a page that loads starts the count again
+	for range challengeLimit - 1 {
+		turn(ErrChallenge)
+	}
+	if !g.BlockedUntil().IsZero() {
+		t.Fatal("a challenged page must not stall the others")
+	}
+	turn(ErrChallenge)
+	if g.BlockedUntil().IsZero() {
+		t.Fatal("challenges everywhere should pause requests")
+	}
+}
+
 func TestGateCancelledWaiterLeaves(t *testing.T) {
 	g := NewGate(0, time.Minute)
 	_ = g.acquire(context.Background(), Background)

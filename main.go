@@ -169,6 +169,9 @@ func setup() (*app, error) {
 		Fetch: func(ctx context.Context, x sources.App, sdk int) (*sources.Fetched, error) {
 			return sources.Fetch(ctx, &env, x, sdk)
 		},
+		Add: func(ctx context.Context, x sources.App, wanted []sources.Wanted, ext string, r io.Reader) (string, error) {
+			return sources.Add(ctx, &env, x, wanted, ext, r)
+		},
 		Patch:     morphe.Patch,
 		PackageOf: verify.PackageOf,
 	}
@@ -420,8 +423,13 @@ func cmdResolve(args []string) error {
 				continue
 			}
 			res, _, err := apkmirror.Download(ctx, apkmirror.AppRequest{Package: app.Package, Name: app.Name, Version: app.Target,
-				Codes: app.Codes(app.Target), Hint: apkmirror.Hints[app.Package], SDK: 31, AllowPhone: src.AllowPhone, DryRun: true}, apkmirror.Options{ProfileHint: a.st.LastProfile()})
+				Codes: app.Codes(app.Target), Hint: apkmirror.Hints[app.Package], AllowPhone: src.AllowPhone, DryRun: true,
+				// a current 64-bit TV: the question is whether any TV could get the app
+				SDK: 34, ABIs: []string{"arm64-v8a", "armeabi-v7a", "armeabi"}}, apkmirror.Options{ProfileHint: a.st.LastProfile()})
 			switch {
+			case errors.Is(err, apkmirror.ErrBlocked): // says nothing about whether the app is there
+				bad = true
+				fmt.Printf("BLOCKED %-37s %-28s %v\n", app.Name, app.Target, err)
 			case err != nil:
 				bad = true
 				fmt.Printf("MISS %-40s %-28s %v\n", app.Name, app.Target, err)
