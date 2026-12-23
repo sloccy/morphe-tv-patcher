@@ -340,6 +340,12 @@ In order, the first file that passes every check wins:
 3. APKMirror, directly. Every APKMirror request (from runs and from background CPU checks) goes through one shared gate: one request at a time, a few seconds apart, and a shared pause (5 minutes, doubling up to an hour) as soon as the site says "slow down";
 4. APKMirror through a FlareSolverr sidecar (`FLARESOLVERR_URL`);
 
+APKMirror's page only narrows the choice; the downloaded file's manifest decides. When the patches name
+a build (`13.2.2 build 27250`), a variant showing another version code is never downloaded. A file that
+turns out to be a different version or CPU is remembered so it is not downloaded again, and the next
+variant is tried (at most 3 downloads per app per run). When nothing fits, the message lists what the
+release offered and the page is kept in `/data/work/debug/<package>.html`.
+
 Which CPU builds an app offers is learned in the background, one app at a time, only for apps you selected. Saving waits a few seconds for it; anything still unknown is saved anyway and shows up as a warning on the TV if it turns out the TV cannot run it. The page says "Checking which CPUs…" while this runs.
 
 The APKMirror page for an app is found automatically (search by package name, an Android TV page

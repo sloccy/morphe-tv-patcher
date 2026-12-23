@@ -610,7 +610,8 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		}
 	}
 	r.step(gc, "Downloading "+name)
-	fetched, err := r.Deps.Fetch(ctx, sources.App{Package: pkg, Name: name, Version: newest, Sources: ov.Sources,
+	listed, _ := ld.list.App(pkg)
+	fetched, err := r.Deps.Fetch(ctx, sources.App{Package: pkg, Name: name, Version: newest, Codes: listed.Codes(newest), Sources: ov.Sources,
 		SignerPin: strings.ToLower(ov.SignerSHA256), SlugOverride: ov.APKMirror, ABIs: abis, AllowPhone: src.AllowPhone}, sdk)
 	if err != nil {
 		fe, _ := errors.AsType[*sources.FetchError](err)

@@ -67,6 +67,7 @@ type Config struct {
 func (c Config) Cache() string    { return filepath.Join(c.DataDir, "work", "cache") }
 func (c Config) Input() string    { return filepath.Join(c.DataDir, "work", "input") }
 func (c Config) Output() string   { return filepath.Join(c.DataDir, "work", "output") }
+func (c Config) Debug() string    { return filepath.Join(c.DataDir, "work", "debug") }
 func (c Config) Keystore() string { return filepath.Join(c.DataDir, "keystore", "morphe.keystore") }
 
 // PatchBundles holds each patch source's latest bundle. It lives in the small state volume (not the

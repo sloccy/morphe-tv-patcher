@@ -99,7 +99,14 @@ func FromCLI(tag string, stable, all map[string][]string, names map[string]strin
 }
 
 func buildApp(pkg, name string, versions []string, stable map[string]bool) App {
-	a := App{Package: pkg, Name: name, Versions: SortVersions(versions), stable: stable}
+	labels, codes := labelled(versions)
+	stableLabels := map[string]bool{}
+	for v, ok := range stable {
+		if ok {
+			stableLabels[ParseTarget(v).Label] = true
+		}
+	}
+	a := App{Package: pkg, Name: name, Versions: SortVersions(labels), stable: stableLabels, codes: codes}
 	if a.Name == "" {
 		a.Name = PrettyName(pkg)
 	}

@@ -28,7 +28,11 @@ type App struct {
 	Experimental bool     `json:"experimental"` // the target version is marked experimental
 	Patches      []Patch  `json:"patches"`      // the patches written for this app
 	stable       map[string]bool
+	codes        map[string][]uint32
 }
+
+// Codes are the version codes the patches accept for one of the app's versions; empty means any.
+func (a App) Codes(version string) []uint32 { return a.codes[version] }
 
 // Pick returns the version to build: the newest stable one. Only when no version is stable is the
 // newest of all of them used, and flagged experimental.

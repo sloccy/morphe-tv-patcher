@@ -102,7 +102,7 @@ func setup() (*app, error) {
 		return nil, err
 	}
 	env := sources.DefaultEnv()
-	env.InputDir, env.CacheDir, env.Store = cfg.Input(), cfg.Cache(), a.st
+	env.InputDir, env.CacheDir, env.DebugDir, env.Store = cfg.Input(), cfg.Cache(), cfg.Debug(), a.st
 	env.FlareURL, env.DirectOK = cfg.FlareSolverrURL, cfg.DirectOK
 	env.AllowUnverified = cfg.AllowUnverifiedSignature
 	for _, g := range []*apkmirror.Gate{apkmirror.Shared, apkmirror.SharedFlare} {
@@ -149,7 +149,12 @@ func setup() (*app, error) {
 			if cfg.FlareSolverrURL != "" && !cfg.DirectOK {
 				o = apkmirror.Options{FlareURL: cfg.FlareSolverrURL, Gate: apkmirror.SharedFlare, Priority: apkmirror.Background}
 			}
-			res, err := apkmirror.Probe(ctx, apkmirror.AppRequest{Package: pkg, Name: name, Version: version,
+			var codes []uint32
+			if l := a.runner.Lists()[src.ID]; l != nil {
+				app, _ := l.App(pkg)
+				codes = app.Codes(version)
+			}
+			res, err := apkmirror.Probe(ctx, apkmirror.AppRequest{Package: pkg, Name: name, Version: version, Codes: codes,
 				KnownSlug: a.st.App(pkg).Slug, Hint: apkmirror.Hints[pkg], ReleaseURL: a.st.ReleaseURL(pkg, version),
 				AllowPhone: src.AllowPhone}, o)
 			if err != nil {
@@ -314,12 +319,12 @@ func cmdFetch(args []string) error {
 		*ver = app.Target
 	}
 	env := sources.DefaultEnv()
-	env.InputDir, env.CacheDir, env.Store = a.cfg.Input(), a.cfg.Cache(), a.st
+	env.InputDir, env.CacheDir, env.DebugDir, env.Store = a.cfg.Input(), a.cfg.Cache(), a.cfg.Debug(), a.st
 	env.FlareURL, env.DirectOK = a.cfg.FlareSolverrURL, a.cfg.DirectOK
 	env.AllowUnverified = a.cfg.AllowUnverifiedSignature
 	ov := a.st.Override(*pkg)
 	f, err := sources.Fetch(ctx, &env, sources.App{Package: *pkg, Name: app.Name, Version: *ver, Sources: ov.Sources,
-		SignerPin: ov.SignerSHA256, SlugOverride: ov.APKMirror, ABIs: abi.Parse(*abiList), AllowPhone: srcCfg.AllowPhone}, *sdk)
+		Codes: app.Codes(*ver), SignerPin: ov.SignerSHA256, SlugOverride: ov.APKMirror, ABIs: abi.Parse(*abiList), AllowPhone: srcCfg.AllowPhone}, *sdk)
 	if err != nil {
 		return err
 	}
@@ -415,11 +420,15 @@ func cmdResolve(args []string) error {
 				continue
 			}
 			res, _, err := apkmirror.Download(ctx, apkmirror.AppRequest{Package: app.Package, Name: app.Name, Version: app.Target,
-				Hint: apkmirror.Hints[app.Package], SDK: 31, AllowPhone: src.AllowPhone, DryRun: true}, apkmirror.Options{ProfileHint: a.st.LastProfile()})
-			if err != nil {
+				Codes: app.Codes(app.Target), Hint: apkmirror.Hints[app.Package], SDK: 31, AllowPhone: src.AllowPhone, DryRun: true}, apkmirror.Options{ProfileHint: a.st.LastProfile()})
+			switch {
+			case err != nil:
 				bad = true
 				fmt.Printf("MISS %-40s %-28s %v\n", app.Name, app.Target, err)
-			} else {
+			case !res.Matched:
+				bad = true
+				fmt.Printf("MISS %-40s %-28s no variant names this version; the release offers %s\n", app.Name, app.Target, res.Offered)
+			default:
 				fmt.Printf("ok   %-40s %-28s %s\n", app.Name, app.Target, res.Slug)
 			}
 			time.Sleep(8 * time.Second)

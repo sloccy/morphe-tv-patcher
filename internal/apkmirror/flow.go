@@ -14,14 +14,12 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/net/html"
 
-	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 )
 
@@ -67,14 +65,22 @@ type AppRequest struct {
 	Package    string
 	Name       string // display name, used to recognise search results
 	Version    string
-	KnownSlug  string // cached or overridden publisher/app path, tried first
-	Hint       string // built-in guess, tried next
-	ReleaseURL string // release page found for this exact version before; loaded directly
-	SDK        int    // device API level; 0 = unknown
+	Codes      []uint32 // version codes the patches accept for Version; empty means any
+	KnownSlug  string   // cached or overridden publisher/app path, tried first
+	Hint       string   // built-in guess, tried next
+	ReleaseURL string   // release page found for this exact version before; loaded directly
+	SDK        int      // device API level; 0 = unknown
 	DestDir    string
 	ABIs       []string // the device's ABIs in order of preference; nil = the 32-bit default
 	AllowPhone bool     // phone apps are acceptable (affects which search results come first)
 	DryRun     bool     // find the page and variant but do not download (Result.Path is the release URL)
+	// Accept judges a downloaded file. An error wrapping ErrWrongFile moves on to the next
+	// variant, any other one stops the search; a refused file is deleted. Nil takes anything.
+	Accept func(variant, path string) error
+	// Rejected says why a variant need not be downloaded, or "" to download it.
+	Rejected  func(variant string) string
+	Downloads *int   // counts downloads across routes, up to MaxDownloads; nil = unlimited
+	DebugDir  string // where the release page of a failed search is kept; empty = nowhere
 }
 
 // Result is a downloaded bundle and the app page that produced it.
@@ -86,6 +92,8 @@ type Result struct {
 	// Available lists the CPU builds the release offers (ABI names; "*" for a universal build).
 	// Empty when the release page does not say (single-variant releases).
 	Available []string
+	Offered   string // the variants the release lists, for reports
+	Matched   bool   // a variant names the wanted version, rather than being the only guess
 }
 
 // NoBuildError is ErrNoBuild plus what the release does offer.
@@ -101,18 +109,15 @@ func (e *NoBuildError) Unwrap() error { return e.Err }
 
 // AvailableABIs returns the union of CPU builds over every BUNDLE/APK row of a release page
 // ("*" stands for universal/noarch). Rows are counted whatever their Android version.
-func AvailableABIs(rel *Page) []string {
+func AvailableABIs(rel *Page) []string { return abisOf(Variants(rel)) }
+
+func abisOf(rows []Variant) []string {
 	set := map[string]bool{}
-	for _, row := range find(rel.Doc, func(n *html.Node) bool { return n.Data == "div" && hasClass(n, "table-row", "headerFont") }) {
-		t := strings.ToLower(text(row))
-		if !variantType.MatchString(t) {
-			continue
-		}
-		r := abi.ParseRow(t)
-		for _, a := range r.ABIs {
+	for _, v := range rows {
+		for _, a := range v.Arch.ABIs {
 			set[a] = true
 		}
-		if r.Universal {
+		if v.Arch.Universal {
 			set["*"] = true
 		}
 	}
@@ -124,25 +129,27 @@ func AvailableABIs(rel *Page) []string {
 	return out
 }
 
-// FindRelease finds the release page for a version under an app page. The URL is guessed
-// first; if that 404s the app's own page is searched (release URLs often differ from the
-// app's slug, e.g. Prime Video).
-func (c *Client) FindRelease(ctx context.Context, slug, version string) (string, *Page, error) {
-	tail := slug[strings.LastIndex(slug, "/")+1:]
-	vs := patches.Slug(version)
-	guess := fmt.Sprintf("%s/apk/%s/%s-%s-release/", c.base(), slug, tail, vs)
-	p, err := c.F.Page(ctx, guess, c.base()+"/")
-	if err == nil {
-		return guess, p, nil
+var versionNumber = regexp.MustCompile(`^\d+(?:\.\d+)*`)
+
+// releaseCores are the URL forms of a version that a release page may be named by. The numeric
+// core (5.66.0 of 5.66.0-leanback) also matches: the variants and the file are checked anyway.
+func releaseCores(t patches.Target) []string {
+	cores := []string{patches.Slug(t.Label)}
+	add := func(v string) {
+		if s := patches.Slug(v); s != "" && !slices.Contains(cores, s) {
+			cores = append(cores, s)
+		}
 	}
-	if !errors.Is(err, ErrNotFound) {
-		return "", nil, err
+	for _, code := range t.Codes {
+		add(fmt.Sprintf("%s build %d", t.Name, code))
 	}
-	// the numeric core (5.66.0 of 5.66.0-leanback) also matches, verify() checks the exact version
-	cores := []string{vs}
-	if m := regexp.MustCompile(`^\d+(?:\.\d+)*`).FindString(version); m != "" && patches.Slug(m) != vs {
-		cores = append(cores, patches.Slug(m))
-	}
+	add(versionNumber.FindString(t.Name))
+	return cores
+}
+
+// appReleases returns the release links for a version from the first of the app's pages that has
+// any, best first.
+func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target) ([]string, error) {
 	for page := 1; page <= 3; page++ {
 		c.pause(ctx, 2*time.Second, 6*time.Second)
 		u := fmt.Sprintf("%s/apk/%s/", c.base(), slug)
@@ -154,7 +161,7 @@ func (c *Client) FindRelease(ctx context.Context, slug, version string) (string,
 			if errors.Is(err, ErrNotFound) {
 				break
 			}
-			return "", nil, err
+			return nil, err
 		}
 		hrefs := make([]string, 0, 32)
 		for _, a := range find(app.Doc, isA) {
@@ -163,20 +170,51 @@ func (c *Client) FindRelease(ctx context.Context, slug, version string) (string,
 				hrefs = append(hrefs, h)
 			}
 		}
-		if h := pickRelease(hrefs, cores); h != "" {
-			full := c.base() + h
-			c.pause(ctx, 2*time.Second, 6*time.Second)
-			rp, err := c.F.Page(ctx, full, c.base()+"/")
-			return full, rp, err
+		if found := pickReleases(hrefs, releaseCores(t)); len(found) > 0 {
+			for i, h := range found {
+				found[i] = c.base() + h
+			}
+			return found, nil
 		}
 	}
-	return "", nil, fmt.Errorf("%w: %s for %s", ErrNotFound, version, slug)
+	return nil, nil
 }
 
-// pickRelease chooses the release link for a version from an app page's links. For each
-// candidate version slug an exact match wins, then ones where APKMirror inserted "-apk", then
-// a trailing "-2" style counter it adds to a re-uploaded version (paramount-...-16-19-0-2-release).
-func pickRelease(hrefs, cores []string) string {
+// FindRelease finds the release page for a version under an app page. The URL is guessed
+// first; if that 404s the app's own page is searched (release URLs often differ from the
+// app's slug, e.g. Prime Video).
+func (c *Client) FindRelease(ctx context.Context, slug, version string) (string, *Page, error) {
+	return c.findRelease(ctx, slug, patches.ParseTarget(version))
+}
+
+func (c *Client) findRelease(ctx context.Context, slug string, t patches.Target) (string, *Page, error) {
+	tail := slug[strings.LastIndex(slug, "/")+1:]
+	guess := fmt.Sprintf("%s/apk/%s/%s-%s-release/", c.base(), slug, tail, patches.Slug(t.Label))
+	p, err := c.F.Page(ctx, guess, c.base()+"/")
+	if err == nil {
+		return guess, p, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return "", nil, err
+	}
+	releases, err := c.appReleases(ctx, slug, t)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(releases) == 0 {
+		return "", nil, fmt.Errorf("%w: %s for %s", ErrNotFound, t.Label, slug)
+	}
+	c.pause(ctx, 2*time.Second, 6*time.Second)
+	rp, err := c.F.Page(ctx, releases[0], c.base()+"/")
+	return releases[0], rp, err
+}
+
+// pickReleases returns the release links for a version from an app page's links, best first. For
+// each candidate version slug an exact match comes first, then ones where APKMirror inserted
+// "-apk", then a trailing "-2" style counter it adds to a re-uploaded version
+// (paramount-...-16-19-0-2-release).
+func pickReleases(hrefs, cores []string) []string {
+	var out []string
 	for _, core := range cores {
 		for _, tier := range []*regexp.Regexp{
 			regexp.MustCompile(`-` + regexp.QuoteMeta(core) + `-release$`),
@@ -184,18 +222,14 @@ func pickRelease(hrefs, cores []string) string {
 			regexp.MustCompile(`-` + regexp.QuoteMeta(core) + `(-apk)?-\d+-release$`),
 		} {
 			for _, h := range hrefs {
-				if tier.MatchString(strings.TrimSuffix(h, "/")) {
-					return h
+				if tier.MatchString(strings.TrimSuffix(h, "/")) && !slices.Contains(out, h) {
+					out = append(out, h)
 				}
 			}
 		}
 	}
-	return ""
+	return out
 }
-
-var variantType = regexp.MustCompile(`\b(bundle|apk)\b`)
-
-var androidMin = regexp.MustCompile(`android\s+(\d+)(?:\.\d+)?(l?)\+`)
 
 // APILevel maps the "Android 12L+" style minimum shown on APKMirror to an API level.
 func APILevel(major int, l bool) int {
@@ -205,78 +239,6 @@ func APILevel(major int, l bool) int {
 		api = 32
 	}
 	return api
-}
-
-// PickVariant chooses the variant page: a BUNDLE or APK row that runs on the device (its CPU
-// list, in order of preference) and whose minimum Android fits. Rows naming the exact version
-// win. Then the row with the best CPU match wins (a native 64-bit build for a 64-bit device),
-// then the one offering more ABIs, then the first listed. A nil abis means the 32-bit default.
-func PickVariant(rel *Page, version string, sdk int, abis []string) (string, error) {
-	type cand struct {
-		href  string
-		score int
-		nabis int
-		exact bool
-	}
-	var cands []cand
-	anyExact := false
-	archSkipped, sdkSkipped := 0, 0
-	for _, row := range find(rel.Doc, func(n *html.Node) bool { return n.Data == "div" && hasClass(n, "table-row", "headerFont") }) {
-		t := strings.ToLower(text(row))
-		if !variantType.MatchString(t) { // BUNDLE (split apks) or APK (single file)
-			continue
-		}
-		link := first(row, func(n *html.Node) bool { return isA(n) && hasClass(n, "accent_color") })
-		if link == nil {
-			continue
-		}
-		r := abi.ParseRow(t)
-		score, ok := r.Score(abis)
-		if !ok {
-			archSkipped++
-			continue
-		}
-		if m := androidMin.FindStringSubmatch(t); m != nil && sdk > 0 {
-			major, _ := strconv.Atoi(m[1])
-			if need := APILevel(major, m[2] == "l"); need > sdk {
-				sdkSkipped++
-				continue
-			}
-		}
-		exact := version != "" && strings.Contains(t, strings.ToLower(version))
-		anyExact = anyExact || exact
-		cands = append(cands, cand{attr(link, "href"), score, len(r.ABIs), exact})
-	}
-	best := -1
-	for i, c := range cands {
-		if anyExact && !c.exact {
-			continue
-		}
-		if best < 0 || c.score < cands[best].score || (c.score == cands[best].score && c.nabis > cands[best].nabis) {
-			best = i
-		}
-	}
-	if best >= 0 {
-		return cands[best].href, nil
-	}
-	title := rel.Title
-	if len(title) > 80 {
-		title = title[:80]
-	}
-	if archSkipped > 0 && sdkSkipped == 0 && len(cands) == 0 {
-		return "", fmt.Errorf("%w: %w: the release has no build for %v (title %q)", ErrNoBuild, ErrNotFound, abi.Normalize(abis), title)
-	}
-	return "", fmt.Errorf("%w: no compatible variant (BUNDLE or APK for %v, Android %d) on the release page (title %q)", ErrNotFound, abi.Normalize(abis), sdk, title)
-}
-
-// hasVariantTable reports whether the page lists variants (even unusable ones).
-func hasVariantTable(p *Page) bool {
-	for _, row := range find(p.Doc, func(n *html.Node) bool { return n.Data == "div" && hasClass(n, "table-row", "headerFont") }) {
-		if variantType.MatchString(strings.ToLower(text(row))) {
-			return true
-		}
-	}
-	return false
 }
 
 func downloadButton(p *Page) (string, error) {
@@ -306,76 +268,191 @@ func fileLink(p *Page) (string, error) {
 	return "", fmt.Errorf("%w: final download link missing", ErrBlocked)
 }
 
-// fetchSlug runs the whole chain for one candidate app page.
-func (c *Client) fetchSlug(ctx context.Context, req AppRequest, slug string) (path, rel string, available []string, err error) {
+// MaxDownloads is how many files one search downloads before giving up (see AppRequest.Downloads).
+const MaxDownloads = 3
+
+// release is what one release page yielded.
+type release struct {
+	path      string
+	available []string
+	offered   string // the variants the page lists
+	matched   bool   // the chosen row names the wanted version
+}
+
+// fetchSlug runs the whole chain for one candidate app page: the release for the version, then,
+// if that one holds nothing usable, any other release of the same version.
+func (c *Client) fetchSlug(ctx context.Context, req AppRequest, slug string) (f release, rel string, err error) {
+	t := patches.NewTarget(req.Version, req.Codes)
 	var rp *Page
 	if req.ReleaseURL != "" && slug == req.KnownSlug {
 		if rp, err = c.F.Page(ctx, req.ReleaseURL, c.base()+"/"); err == nil {
 			rel = req.ReleaseURL
 		} else if !errors.Is(err, ErrNotFound) {
-			return "", "", nil, err
+			return release{}, "", err
 		}
 	}
 	if rp == nil {
-		if rel, rp, err = c.FindRelease(ctx, slug, req.Version); err != nil {
-			return "", "", nil, err
+		if rel, rp, err = c.findRelease(ctx, slug, t); err != nil {
+			return release{}, "", err
 		}
 	}
-	if !strings.Contains(rp.Raw, req.Package) {
-		return "", rel, nil, fmt.Errorf("%w: %s is a different app (page never mentions %s)", ErrNotFound, slug, req.Package)
+	f, err = c.fromRelease(ctx, req, slug, t, rel, rp)
+	if !errors.Is(err, ErrUnavailable) {
+		return f, rel, err
 	}
-	available = AvailableABIs(rp)
-	slog.Info("apkmirror release page", "url", rel)
+	// the same version can have a second release page
 	c.pause(ctx, 2*time.Second, 6*time.Second)
-	variant := rel
-	var btn string
-	variantKey := "single" // which variant this is, so different builds never share a cache name
-	vhref, err := PickVariant(rp, req.Version, req.SDK, req.ABIs)
+	others, lerr := c.appReleases(ctx, slug, t)
+	if lerr != nil {
+		return f, rel, err
+	}
+	for _, u := range others {
+		if u == rel {
+			continue
+		}
+		c.pause(ctx, 2*time.Second, 6*time.Second)
+		p, perr := c.F.Page(ctx, u, c.base()+"/")
+		if perr != nil {
+			break
+		}
+		next, nerr := c.fromRelease(ctx, req, slug, t, u, p)
+		if nerr == nil {
+			return next, u, nil
+		}
+		if !errors.Is(nerr, ErrUnavailable) && !errors.Is(nerr, ErrNotFound) {
+			return next, u, nerr
+		}
+	}
+	return f, rel, err
+}
+
+// fromRelease downloads the first of a release's candidates that Accept takes.
+func (c *Client) fromRelease(ctx context.Context, req AppRequest, slug string, t patches.Target, rel string, rp *Page) (f release, err error) {
+	if !strings.Contains(rp.Raw, req.Package) {
+		return f, fmt.Errorf("%w: %s is a different app (page never mentions %s)", ErrNotFound, slug, req.Package)
+	}
+	rows := Variants(rp)
+	f.available, f.offered = abisOf(rows), describe(rows)
+	slog.Info("apkmirror release page", "url", rel, "offers", f.offered)
+	var cands []candidate
 	switch {
-	case err == nil:
-		variantKey = vhref
-		variant = c.base() + vhref
-		vp, err := c.F.Page(ctx, variant, rel)
-		if err != nil {
-			return "", rel, available, err
+	case len(rows) == 0:
+		// a release with a single file has no table: the download button is on this page
+		if btn, err := downloadButton(rp); err != nil || !strings.Contains(btn, "/download/") {
+			return f, fmt.Errorf("%w: no variants and no download button on the release page", ErrNotFound)
 		}
-		if btn, err = downloadButton(vp); err != nil {
-			return "", rel, available, err
-		}
-	case errors.Is(err, ErrNotFound) && !hasVariantTable(rp):
-		// a release with a single variant has no table: the download button is on this page
-		if btn, err = downloadButton(rp); err != nil || !strings.Contains(btn, "/download/") {
-			return "", rel, nil, fmt.Errorf("%w: no variants and no download button on the release page", ErrNotFound)
-		}
-	case errors.Is(err, ErrNoBuild):
-		return "", rel, available, &NoBuildError{Available: available, Err: err}
+		cands = []candidate{{}}
+		f.matched = true
 	default:
-		return "", rel, available, err
+		if cands, err = candidates(rp, rows, t, req.SDK, req.ABIs); err != nil {
+			if errors.Is(err, ErrNoBuild) {
+				return f, &NoBuildError{Available: f.available, Err: err}
+			}
+			if errors.Is(err, ErrUnavailable) {
+				saveDebugPage(req, rp)
+			}
+			return f, err
+		}
+		f.matched = cands[0].match != unnamed
 	}
 	if req.DryRun {
-		return rel, rel, available, nil
+		f.path = rel
+		return f, nil
+	}
+	var why []string
+	for _, cand := range cands {
+		key, what := cand.Href, cand.String()
+		if key == "" {
+			key, what = rel, "the release's only file"
+		}
+		if req.Rejected != nil {
+			if reason := req.Rejected(key); reason != "" {
+				why = append(why, what+": "+reason+", not downloaded again")
+				continue
+			}
+		}
+		if req.Downloads != nil && *req.Downloads >= MaxDownloads {
+			why = append(why, fmt.Sprintf("stopped after %d downloads", MaxDownloads))
+			break
+		}
+		path, err := c.download(ctx, req, slug, rel, rp, cand.Href)
+		if errors.Is(err, ErrUnavailable) {
+			why = append(why, what+": "+err.Error())
+			continue
+		}
+		if err != nil {
+			return f, err
+		}
+		if req.Accept != nil {
+			if err := req.Accept(key, path); err != nil {
+				_ = os.Remove(path)
+				saveDebugPage(req, rp)
+				if !errors.Is(err, ErrWrongFile) {
+					return f, err
+				}
+				why = append(why, what+": "+err.Error())
+				continue
+			}
+		}
+		f.path = path
+		return f, nil
+	}
+	saveDebugPage(req, rp)
+	offered := f.offered
+	if offered == "" {
+		offered = "a single file"
+	}
+	return f, fmt.Errorf("%w: %s (the release offers %s)", ErrUnavailable, strings.Join(why, "; "), offered)
+}
+
+// saveDebugPage keeps the release page of a failed search, one per app, for working out why.
+func saveDebugPage(req AppRequest, p *Page) {
+	if req.DebugDir == "" || os.MkdirAll(req.DebugDir, 0o750) != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(req.DebugDir, filepath.Base(req.Package)+".html"), []byte(p.Raw), 0o600)
+}
+
+// download gets one variant's file; href "" is the single file on the release page itself.
+func (c *Client) download(ctx context.Context, req AppRequest, slug, rel string, rp *Page, href string) (string, error) {
+	c.pause(ctx, 2*time.Second, 6*time.Second)
+	page, variant := rp, rel
+	variantKey := "single" // which variant this is, so different builds never share a cache name
+	if href != "" {
+		variantKey, variant = href, c.base()+href
+		var err error
+		if page, err = c.F.Page(ctx, variant, rel); err != nil {
+			return "", err
+		}
+	}
+	btn, err := downloadButton(page)
+	if err != nil {
+		return "", fmt.Errorf("%w: no download is offered for this variant", ErrUnavailable)
 	}
 	c.pause(ctx, 2*time.Second, 6*time.Second)
 	dlURL := c.base() + btn
 	dp, err := c.F.Page(ctx, dlURL, variant)
 	if err != nil {
-		return "", rel, available, err
+		return "", err
 	}
 	fl, err := fileLink(dp)
 	if err != nil {
-		return "", rel, available, err
+		return "", err
 	}
 	c.pause(ctx, 2*time.Second, 4*time.Second)
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(variantKey))
 	dest := filepath.Join(req.DestDir, fmt.Sprintf("%s-%s-%08x.apkm", slugFile(slug), patches.Slug(req.Version), h.Sum32()))
 	if have := existing(dest); have != "" {
-		return have, rel, available, nil // the same release and variant is already cached
+		return have, nil // the same release and variant is already cached
 	}
 	if err := c.F.File(ctx, c.base()+fl, dlURL, dest); err != nil {
-		return "", rel, available, err
+		return "", err
 	}
-	return fixExtension(dest), rel, available, nil
+	if req.Downloads != nil {
+		*req.Downloads++
+	}
+	return fixExtension(dest), nil
 }
 
 // existing returns dest (or its plain-APK twin) if it is already on disk.
@@ -435,13 +512,13 @@ func (c *Client) Fetch(ctx context.Context, req AppRequest) (Result, error) {
 		}
 		tried[slug] = true
 		c.pause(ctx, 2*time.Second, 6*time.Second)
-		path, rel, avail, err := c.fetchSlug(ctx, req, slug)
+		f, rel, err := c.fetchSlug(ctx, req, slug)
 		if nb, ok := errors.AsType[*NoBuildError](err); ok {
 			nb.Slug, nb.ReleaseURL = slug, rel
 		}
 		switch {
 		case err == nil:
-			return Result{Path: path, Slug: slug, ReleaseURL: rel, Available: avail}, true, nil
+			return Result{Path: f.path, Slug: slug, ReleaseURL: rel, Available: f.available, Offered: f.offered, Matched: f.matched}, true, nil
 		case errors.Is(err, ErrNotFound):
 			slog.Info("apkmirror candidate rejected", "slug", slug, "err", err)
 			lastNotFound = err

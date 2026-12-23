@@ -17,13 +17,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 	"github.com/sloccy/morphe-tv-patcher/internal/apk"
+	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 )
 
 // maxBaseAPK bounds how much we extract from a bundle (a decompression-bomb guard).
@@ -46,8 +46,9 @@ const (
 
 // Error is a failed check.
 type Error struct {
-	Kind Kind
-	Msg  string
+	Kind  Kind
+	Msg   string
+	Facts *Facts // what the file held, set for a wrong version or CPU
 }
 
 func (e *Error) Error() string { return string(e.Kind) + ": " + e.Msg }
@@ -79,6 +80,7 @@ type Verified struct {
 type Want struct {
 	Package string
 	Version string
+	Codes   []uint32 // version codes the patches accept for Version; empty means any
 	Source  string   // where the file came from (decides whether an unknown signer is acceptable)
 	Pinned  string   // signer on record, may be empty
 	ABIs    []string // the device's ABIs in order of preference; empty means the 32-bit default
@@ -149,7 +151,7 @@ func PickBase(zr *zip.Reader) (*zip.File, error) {
 		}
 	}
 	if best == nil {
-		return nil, &Error{KindFormat, "no base apk inside bundle"}
+		return nil, &Error{Kind: KindFormat, Msg: "no base apk inside bundle"}
 	}
 	return best, nil
 }
@@ -158,7 +160,7 @@ func PickBase(zr *zip.Reader) (*zip.File, error) {
 func Inspect(ctx context.Context, path string) (*Facts, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return nil, &Error{KindFormat, "not a zip/apk"}
+		return nil, &Error{Kind: KindFormat, Msg: "not a zip/apk"}
 	}
 	defer func() { _ = zr.Close() }()
 
@@ -167,7 +169,7 @@ func Inspect(ctx context.Context, path string) (*Facts, error) {
 	seen := make(map[string]bool, len(zr.File))
 	for _, f := range zr.File {
 		if seen[f.Name] {
-			return nil, &Error{KindFormat, "duplicate entry " + f.Name}
+			return nil, &Error{Kind: KindFormat, Msg: "duplicate entry " + f.Name}
 		}
 		seen[f.Name] = true
 	}
@@ -212,7 +214,7 @@ func Inspect(ctx context.Context, path string) (*Facts, error) {
 
 	bz, err := zip.OpenReader(basePath)
 	if err != nil {
-		return nil, &Error{KindFormat, "base apk is not a zip"}
+		return nil, &Error{Kind: KindFormat, Msg: "base apk is not a zip"}
 	}
 	defer func() { _ = bz.Close() }()
 	var manifest []byte
@@ -225,18 +227,18 @@ func Inspect(ctx context.Context, path string) (*Facts, error) {
 		if f.Name == "AndroidManifest.xml" {
 			rc, err := f.Open()
 			if err != nil {
-				return nil, &Error{KindFormat, err.Error()}
+				return nil, &Error{Kind: KindFormat, Msg: err.Error()}
 			}
 			manifest, err = io.ReadAll(io.LimitReader(rc, 16<<20))
 			_ = rc.Close()
 			if err != nil {
-				return nil, &Error{KindFormat, err.Error()}
+				return nil, &Error{Kind: KindFormat, Msg: err.Error()}
 			}
 		}
 	}
 	m, err := apk.ParseManifest(manifest)
 	if err != nil {
-		return nil, &Error{KindFormat, "unreadable manifest: " + err.Error()}
+		return nil, &Error{Kind: KindFormat, Msg: "unreadable manifest: " + err.Error()}
 	}
 	signer, ok, notes, err := signerFacts(ctx, basePath)
 	if err != nil {
@@ -318,48 +320,36 @@ func extract(f *zip.File, dest string) error {
 		err = cerr
 	}
 	if err == nil && n > maxBaseAPK {
-		err = &Error{KindFormat, "base apk is implausibly large"}
+		err = &Error{Kind: KindFormat, Msg: "base apk is implausibly large"}
 	}
 	return err
-}
-
-var buildSuffix = regexp.MustCompile(`^(.+) build (\d+)$`)
-
-// versionMatches reports whether a file is the wanted version. Patches name Netflix builds
-// "13.2.2 build 27250", but newer APKs carry only "13.2.2" as the version name and the build
-// number as the version code.
-func versionMatches(have string, code uint32, want string) bool {
-	if have == want {
-		return true
-	}
-	m := buildSuffix.FindStringSubmatch(want)
-	return len(m) == 3 && have == m[1] && strconv.FormatUint(uint64(code), 10) == m[2]
 }
 
 // Check applies the rules to facts. pinned is the signer on record (may be empty).
 func Check(f *Facts, w Want) error {
 	pkg, version, source, pinned := w.Package, w.Version, w.Source, w.Pinned
 	_, archOK := abi.Rank(f.ABIs, w.ABIs)
+	target := patches.NewTarget(version, w.Codes)
 	switch {
 	case f.Package != pkg:
-		return &Error{KindPackage, fmt.Sprintf("%s != %s", f.Package, pkg)}
-	case !versionMatches(f.Version, f.VersionCode, version):
-		return &Error{KindVersion, fmt.Sprintf("%s (code %d) != %s", f.Version, f.VersionCode, version)}
+		return &Error{Kind: KindPackage, Msg: fmt.Sprintf("%s != %s", f.Package, pkg)}
+	case !target.Matches(f.Version, f.VersionCode):
+		return &Error{Kind: KindVersion, Msg: fmt.Sprintf("%s (code %d) != %s", f.Version, f.VersionCode, version), Facts: f}
 	case !f.Leanback && !w.AllowPhone:
-		return &Error{KindLeanback, "no Android TV launcher activity (phone build?)"}
+		return &Error{Kind: KindLeanback, Msg: "no Android TV launcher activity (phone build?)"}
 	case !archOK:
-		return &Error{KindArch, fmt.Sprintf("native code for %v, the device runs %v", keys(f.ABIs), abi.Normalize(w.ABIs))}
+		return &Error{Kind: KindArch, Msg: fmt.Sprintf("native code for %v, the device runs %v", keys(f.ABIs), abi.Normalize(w.ABIs)), Facts: f}
 	case f.Signer == "":
-		return &Error{KindSignature, "no signing certificate found"}
+		return &Error{Kind: KindSignature, Msg: "no signing certificate found"}
 	case f.SignerOK != nil && !*f.SignerOK:
-		return &Error{KindSignature, "signature check failed: " + f.SignerNotes}
+		return &Error{Kind: KindSignature, Msg: "signature check failed: " + f.SignerNotes}
 	case f.SignerOK == nil && !w.AllowUnverified:
-		return &Error{KindUnverifiable, "apksigner is not installed, so the signature cannot be checked; " +
+		return &Error{Kind: KindUnverifiable, Msg: "apksigner is not installed, so the signature cannot be checked; " +
 			"install it or set ALLOW_UNVERIFIED_SIGNATURES=true"}
 	case pinned != "" && f.Signer != pinned:
-		return &Error{KindSignature, fmt.Sprintf("signer %.16s… != pinned %.16s…", f.Signer, pinned)}
+		return &Error{Kind: KindSignature, Msg: fmt.Sprintf("signer %.16s… != pinned %.16s…", f.Signer, pinned)}
 	case pinned == "" && source != SourceAPKMirror && source != SourceDropFolder:
-		return &Error{KindUnpinned, "no signer on record yet; only APKMirror or a manual drop can set it (" + source + ")"}
+		return &Error{Kind: KindUnpinned, Msg: "no signer on record yet; only APKMirror or a manual drop can set it (" + source + ")"}
 	}
 	return nil
 }
@@ -432,7 +422,7 @@ func runAPKSigner(ctx context.Context, apkPath string) (verdict *bool, notes, si
 func PackageOf(apkPath string) (string, error) {
 	zr, err := zip.OpenReader(apkPath)
 	if err != nil {
-		return "", &Error{KindFormat, "not a zip/apk"}
+		return "", &Error{Kind: KindFormat, Msg: "not a zip/apk"}
 	}
 	defer func() { _ = zr.Close() }()
 	for _, f := range zr.File {
@@ -450,9 +440,9 @@ func PackageOf(apkPath string) (string, error) {
 		}
 		m, err := apk.ParseManifest(b)
 		if err != nil {
-			return "", &Error{KindFormat, err.Error()}
+			return "", &Error{Kind: KindFormat, Msg: err.Error()}
 		}
 		return m.Package, nil
 	}
-	return "", &Error{KindFormat, "no AndroidManifest.xml"}
+	return "", &Error{Kind: KindFormat, Msg: "no AndroidManifest.xml"}
 }

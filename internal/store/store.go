@@ -273,6 +273,17 @@ type AppState struct {
 	// the patch bundle, the CPU list, the patch options) to the ContentID of the APK it produced,
 	// so an identical build is never made twice.
 	Patched map[string]string `json:"patched,omitempty"`
+	// MirrorFiles records what a rejected APKMirror download turned out to hold, by the variant's
+	// page, so the same wrong file is not downloaded again. It keeps facts, not the verdict: a
+	// changed target or matching rule is judged afresh.
+	MirrorFiles map[string]MirrorFile `json:"apkmirror_files,omitempty"`
+}
+
+// MirrorFile is what was inside a downloaded file.
+type MirrorFile struct {
+	Version string   `json:"version"`
+	Code    uint32   `json:"code"`
+	ABIs    []string `json:"abis,omitempty"`
 }
 
 // Install is what we put on one device.
@@ -1009,6 +1020,36 @@ func (s *Store) SetBuilds(pkg, version string, abis []string) error {
 			}
 		}
 		a.Builds[version] = append([]string{}, abis...)
+	})
+}
+
+// maxMirrorFiles is how many rejected downloads an app remembers.
+const maxMirrorFiles = 16
+
+// MirrorFile returns what an earlier download of this variant held.
+func (s *Store) MirrorFile(pkg, variant string) (MirrorFile, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.state.Apps[pkg]; a != nil {
+		f, ok := a.MirrorFiles[variant]
+		return f, ok
+	}
+	return MirrorFile{}, false
+}
+
+// SetMirrorFile remembers what a variant's download held.
+func (s *Store) SetMirrorFile(pkg, variant string, f MirrorFile) error {
+	return s.UpdateApp(pkg, func(a *AppState) {
+		if a.MirrorFiles == nil {
+			a.MirrorFiles = map[string]MirrorFile{}
+		}
+		if _, ok := a.MirrorFiles[variant]; !ok && len(a.MirrorFiles) >= maxMirrorFiles {
+			for k := range a.MirrorFiles {
+				delete(a.MirrorFiles, k)
+				break
+			}
+		}
+		a.MirrorFiles[variant] = f
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -144,5 +145,64 @@ func TestCachedRemembersTheLastGoodRelease(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "release.json"), []byte(`{"tag":"v","name":"../../etc/passwd"}`), 0o600)
 	if _, _, ok := Cached(dir); ok {
 		t.Error("a metadata file naming a path outside the folder must be refused")
+	}
+}
+
+func TestParseTarget(t *testing.T) {
+	cases := []struct {
+		in, label, name string
+		codes           []uint32
+	}{
+		{"13.2.2", "13.2.2", "13.2.2", nil},
+		{"13.2.2 build 27250", "13.2.2 build 27250", "13.2.2", []uint32{27250}},
+		{"1.0.1: ARM64_V8A=101, ARMEABI_V7A=101, X86_64=101, X86=101", "1.0.1", "1.0.1", []uint32{101}},
+		{"6.24.7+v16.0.0.332-allAbis", "6.24.7+v16.0.0.332-allAbis", "6.24.7+v16.0.0.332-allAbis", nil},
+		{"3.0.49.4-SP166.4.1-release-R54.2-tv", "3.0.49.4-SP166.4.1-release-R54.2-tv", "3.0.49.4-SP166.4.1-release-R54.2-tv", nil},
+		{"6.5.2-ATV-605282491", "6.5.2-ATV-605282491", "6.5.2-ATV-605282491", nil},
+		{"26.16.0+rc2-2026.09.08", "26.16.0+rc2-2026.09.08", "26.16.0+rc2-2026.09.08", nil},
+	}
+	for _, c := range cases {
+		got := ParseTarget(c.in)
+		if got.Label != c.label || got.Name != c.name || !slices.Equal(got.Codes, c.codes) {
+			t.Errorf("ParseTarget(%q) = %+v", c.in, got)
+		}
+	}
+}
+
+func TestTargetMatches(t *testing.T) {
+	cases := []struct {
+		target, name string
+		code         uint32
+		want         bool
+	}{
+		{"13.2.2 build 27250", "13.2.2", 27250, true},
+		{"13.2.2 build 27250", "13.2.2", 27249, false},
+		{"13.2.2 build 27250", "13.2.2 build 27250", 1, true},
+		{"13.2.2 build 27250", "13.2.1", 27250, false},
+		{"1.0.1: ARM64_V8A=101", "1.0.1", 101, true},
+		{"1.0.1: ARM64_V8A=101", "1.0.1", 102, false},
+		{"7.8.100", "7.8.100", 5, true},
+	}
+	for _, c := range cases {
+		if got := ParseTarget(c.target).Matches(c.name, c.code); got != c.want {
+			t.Errorf("%q matches %q/%d = %v", c.target, c.name, c.code, got)
+		}
+	}
+}
+
+// The CLI lists a "Version codes" block under the versions, and the patches name Netflix builds
+// both with and without the number; neither may turn into a version of its own or lose the code.
+func TestCLIVersionCodesAndBareNames(t *testing.T) {
+	out := []byte("Name: p\nEnabled: true\nCompatible packages:\n\tPackage name: a.b\n\tCompatible versions:\n" +
+		"\t\t1.0.1\n\tVersion codes:\n\t\t1.0.1: ARM64_V8A=101, ARMEABI_V7A=101\n" +
+		"\tPackage name: c.d\n\tCompatible versions:\n\t\t13.2.2\n\t\t13.2.2 build 27250\n")
+	l := FromCLI("v1", ParseListPatches(out), ParseListPatches(out), nil)
+	a, _ := l.App("a.b")
+	if a.Target != "1.0.1" || !slices.Equal(a.Versions, []string{"1.0.1"}) || !slices.Equal(a.Codes("1.0.1"), []uint32{101}) {
+		t.Errorf("%+v", a)
+	}
+	n, _ := l.App("c.d")
+	if n.Target != "13.2.2 build 27250" || !slices.Equal(n.Codes("13.2.2"), []uint32{27250}) {
+		t.Errorf("%+v codes %v", n, n.Codes("13.2.2"))
 	}
 }

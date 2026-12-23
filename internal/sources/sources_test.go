@@ -299,3 +299,38 @@ func TestCachedFileThatIsAsGoodAsAnyBuildNeverVisitsAPKMirror(t *testing.T) {
 		t.Error("a better build exists, so the site should have been asked")
 	}
 }
+
+func TestAWrongBuildIsRememberedAndNotWanted(t *testing.T) {
+	r := newRig(t)
+	r.env.Verify = func(_ context.Context, path string, w verify.Want) (*verify.Verified, error) {
+		return nil, &verify.Error{Kind: verify.KindVersion, Msg: "wrong", Facts: &verify.Facts{Version: "13.2.2", VersionCode: 27249,
+			ABIs: map[string]bool{"armeabi-v7a": true}}}
+	}
+	var first, later string
+	r.env.Mirror = func(_ context.Context, req apkmirror.AppRequest, _ apkmirror.Options) (apkmirror.Result, string, error) {
+		first = req.Rejected("/v/a")
+		err := req.Accept("/v/a", filepath.Join(req.DestDir, "m.apkm"))
+		if !errors.Is(err, apkmirror.ErrWrongFile) {
+			t.Errorf("accept: %v", err)
+		}
+		later = req.Rejected("/v/a")
+		return apkmirror.Result{}, "", apkmirror.ErrUnavailable
+	}
+	a := App{Package: "com.x", Name: "X", Version: "13.2.2 build 27250"}
+	if _, err := Fetch(context.Background(), r.env, a, 31); err == nil {
+		t.Fatal("want an error")
+	}
+	if first != "" || !strings.Contains(later, "code 27249") {
+		t.Errorf("before %q after %q", first, later)
+	}
+	// the record holds what was in the file, so a target that wants it gets it again
+	r.env.Mirror = func(_ context.Context, req apkmirror.AppRequest, _ apkmirror.Options) (apkmirror.Result, string, error) {
+		later = req.Rejected("/v/a")
+		return apkmirror.Result{}, "", apkmirror.ErrUnavailable
+	}
+	a.Version = "13.2.2 build 27249"
+	_, _ = Fetch(context.Background(), r.env, a, 31)
+	if later != "" {
+		t.Errorf("still rejected: %q", later)
+	}
+}

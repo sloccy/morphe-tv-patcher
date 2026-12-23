@@ -9,13 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
+	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 	"github.com/sloccy/morphe-tv-patcher/internal/verify"
 )
@@ -25,6 +28,7 @@ type App struct {
 	Package      string
 	Name         string
 	Version      string
+	Codes        []uint32 // version codes the patches accept for Version; empty means any
 	Sources      []string // "apkmirror" is the only network source; empty means the default
 	SignerPin    string   // from a settings override; otherwise the recorded signer is used
 	SlugOverride string
@@ -36,6 +40,7 @@ type App struct {
 type Env struct {
 	InputDir  string // <InputDir>/<package>/ is the drop folder
 	CacheDir  string
+	DebugDir  string // where APKMirror pages of failed searches are kept; empty = nowhere
 	Store     *store.Store
 	FlareURL  string
 	Gate      *apkmirror.Gate // paces direct APKMirror requests (nil = unpaced, for tests)
@@ -94,7 +99,7 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 	var attempts, fatals []string
 	noBuild := false
 	want := func(source string) verify.Want {
-		return verify.Want{Package: a.Package, Version: a.Version, Source: source, Pinned: pinned, ABIs: a.ABIs,
+		return verify.Want{Package: a.Package, Version: a.Version, Codes: a.Codes, Source: source, Pinned: pinned, ABIs: a.ABIs,
 			AllowPhone: a.AllowPhone, AllowUnverified: e.AllowUnverified}
 	}
 	var seenAvail []string // what a release page said it offers (kept even when nothing was usable)
@@ -184,13 +189,17 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 	}
 
 	// 3+. downloads
+	accepted := map[string]*verify.Verified{} // files APKMirror's search already had verified
 	download := func(label, source string, fn func() (string, string, error)) *Fetched {
 		path, detail, err := fn()
 		if err != nil {
 			note(label, err)
 			return nil
 		}
-		v, err := e.Verify(ctx, path, want(source))
+		v, err := accepted[path], error(nil)
+		if v == nil {
+			v, err = e.Verify(ctx, path, want(source))
+		}
 		if err != nil {
 			_ = os.Remove(path)
 			note(label, err)
@@ -207,7 +216,40 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 	if slug == "" {
 		slug = app.Slug
 	}
-	req := apkmirror.AppRequest{Package: a.Package, Name: a.Name, Version: a.Version, KnownSlug: slug,
+	downloads := 0
+	target := patches.NewTarget(a.Version, a.Codes)
+	req := apkmirror.AppRequest{Package: a.Package, Name: a.Name, Version: a.Version, Codes: a.Codes, KnownSlug: slug,
+		Downloads: &downloads, DebugDir: e.DebugDir,
+		// a file that turns out to be another build or CPU is noted and the next variant tried
+		Accept: func(variant, path string) error {
+			v, err := e.Verify(ctx, path, want(verify.SourceAPKMirror))
+			if err == nil {
+				accepted[path] = v
+				return nil
+			}
+			ve, ok := errors.AsType[*verify.Error](err)
+			if !ok || (ve.Kind != verify.KindVersion && ve.Kind != verify.KindArch) {
+				return err
+			}
+			if f := ve.Facts; f != nil {
+				_ = e.Store.SetMirrorFile(a.Package, variant, store.MirrorFile{Version: f.Version, Code: f.VersionCode, ABIs: slices.Sorted(maps.Keys(f.ABIs))})
+			}
+			return fmt.Errorf("%w: %w", apkmirror.ErrWrongFile, err)
+		},
+		Rejected: func(variant string) string {
+			f, ok := e.Store.MirrorFile(a.Package, variant)
+			if !ok {
+				return ""
+			}
+			have := map[string]bool{}
+			for _, x := range f.ABIs {
+				have[x] = true
+			}
+			if _, runs := abi.Rank(have, a.ABIs); runs && target.Matches(f.Version, f.Code) {
+				return ""
+			}
+			return fmt.Sprintf("holds %s (code %d) %s", f.Version, f.Code, strings.Join(f.ABIs, "+"))
+		},
 		Hint: apkmirror.Hints[a.Package], ReleaseURL: e.Store.ReleaseURL(a.Package, a.Version), SDK: sdk, DestDir: e.CacheDir,
 		ABIs: a.ABIs, AllowPhone: a.AllowPhone}
 	for _, src := range srcs {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -436,7 +437,7 @@ func (f *scripted) File(ctx context.Context, u, ref, dest string) error {
 
 func TestSingleVariantReleaseUsesTheDownloadButtonOnThePage(t *testing.T) {
 	single := fx(t, "single-release")
-	if hasVariantTable(page(t, single)) {
+	if len(Variants(page(t, single))) != 0 {
 		t.Fatal("fixture should be a release page without a variants table")
 	}
 	btn, err := downloadButton(page(t, single))
@@ -470,20 +471,160 @@ func TestUnusableVariantTableIsNotRescuedByTheButton(t *testing.T) {
 	if _, err := PickVariant(page(t, "<html>"+row+`<a class="downloadButton" href="/x/download/?key=1">d</a></html>`), "1", 31, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("got %v", err)
 	}
-	if !hasVariantTable(page(t, "<html>"+row+"</html>")) {
+	if len(Variants(page(t, "<html>"+row+"</html>"))) == 0 {
 		t.Error("a table of unusable rows still counts as a table")
+	}
+}
+
+// relRow is a variants-table row marked up as APKMirror does it: name, badge and version code are
+// separate elements. An empty code leaves the code out.
+func relRow(href, label, code string) string {
+	return fmt.Sprintf(`<div class="table-row headerFont"><div class="table-cell">
+		<a class="accent_color" href=%q>
+			%s </a>
+		<span>APK</span><br><span class="colorLightBlack">%s</span></div>
+		<div class="table-cell">armeabi-v7a</div><div class="table-cell">Android 7.0+</div></div>`, href, label, code)
+}
+
+const testRelease = "https://m.test/apk/p/app/app-13-2-2-release/"
+
+// releaseSite serves a release whose variants all have a working download.
+func releaseSite(t *testing.T, rows string, variants ...string) *countingFetcher {
+	t.Helper()
+	pages := map[string]string{"https://m.test/": "<title>home</title>", testRelease: "<html>" + rows + " com.x</html>"}
+	for _, v := range variants {
+		pages["https://m.test/v/"+v] = `<a class="downloadButton" href="/d/` + v + `/download/?key=1">d</a>`
+		pages["https://m.test/d/"+v+"/download/?key=1"] = fx(t, "download")
+	}
+	return &countingFetcher{scripted: &scripted{pages: pages}}
+}
+
+func fetchFrom(f Fetcher, req AppRequest) (Result, error) {
+	req.Package, req.KnownSlug, req.ReleaseURL, req.SDK = "com.x", "p/app", testRelease, 31
+	return (&Client{F: f, Base: "https://m.test", Sleep: noSleep}).Fetch(context.Background(), req)
+}
+
+func visited(f *countingFetcher, part string) bool {
+	return slices.ContainsFunc(f.seen, func(u string) bool { return strings.Contains(u, part) })
+}
+
+func TestVersionCodePicksTheBuildWithoutDownloadingAnother(t *testing.T) {
+	f := releaseSite(t, relRow("/v/27249", "13.2.2", "27249")+relRow("/v/27250", "13.2.2", "27250"), "27249", "27250")
+	if _, err := fetchFrom(f, AppRequest{Version: "13.2.2 build 27250", DestDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if f.files != 1 || visited(f, "/v/27249") {
+		t.Errorf("files=%d seen=%v", f.files, f.seen)
+	}
+}
+
+func TestARefusedFileMovesOnToTheNextVariant(t *testing.T) {
+	// no codes to go by: only the downloaded file can tell the two apart
+	f := releaseSite(t, relRow("/v/a", "1.0", "")+relRow("/v/b", "1.0", ""), "a", "b")
+	var judged []string
+	res, err := fetchFrom(f, AppRequest{Version: "1.0", DestDir: t.TempDir(), Accept: func(variant, path string) error {
+		judged = append(judged, variant)
+		if variant == "/v/a" {
+			return fmt.Errorf("%w: code 1", ErrWrongFile)
+		}
+		return nil
+	}})
+	if err != nil || f.files != 2 || !slices.Equal(judged, []string{"/v/a", "/v/b"}) {
+		t.Fatalf("%v files=%d judged=%v", err, f.files, judged)
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAKnownWrongFileIsNotDownloadedAndTheFailureSaysWhatWasOffered(t *testing.T) {
+	f := releaseSite(t, relRow("/v/a", "1.0", ""), "a")
+	debug := t.TempDir()
+	_, err := fetchFrom(f, AppRequest{Version: "1.0", DestDir: t.TempDir(), DebugDir: debug,
+		Rejected: func(string) string { return "holds 1.0 (code 1)" }})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) || f.files != 0 {
+		t.Fatalf("%v files=%d", err, f.files)
+	}
+	for _, want := range []string{"holds 1.0 (code 1)", "1.0/? APK armeabi-v7a"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q lacks %q", err, want)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(debug, "com.x.html")) //nolint:gosec // our own temp dir
+	if !strings.Contains(string(b), "/v/a") {
+		t.Errorf("debug page %q", b)
+	}
+}
+
+func TestDownloadsAreLimitedAcrossRoutes(t *testing.T) {
+	var rows strings.Builder
+	names := []string{"a", "b", "c", "d", "e"}
+	for _, n := range names {
+		rows.WriteString(relRow("/v/"+n, "1.0", ""))
+	}
+	f := releaseSite(t, rows.String(), names...)
+	n := 0
+	req := AppRequest{Version: "1.0", DestDir: t.TempDir(), Downloads: &n,
+		Accept: func(string, string) error { return ErrWrongFile }}
+	for range 2 {
+		if _, err := fetchFrom(f, req); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+	}
+	if f.files != MaxDownloads {
+		t.Errorf("downloaded %d", f.files)
+	}
+}
+
+func TestOtherAcceptErrorsStopTheSearch(t *testing.T) {
+	f := releaseSite(t, relRow("/v/a", "1.0", "")+relRow("/v/b", "1.0", ""), "a", "b")
+	bad := errors.New("signature mismatch")
+	_, err := fetchFrom(f, AppRequest{Version: "1.0", DestDir: t.TempDir(), Accept: func(string, string) error { return bad }})
+	if !errors.Is(err, bad) || f.files != 1 {
+		t.Errorf("%v files=%d", err, f.files)
+	}
+}
+
+func TestAnotherReleaseOfTheSameVersionIsTried(t *testing.T) {
+	const version = "13.2.2 build 27250"
+	second := "https://m.test/apk/p/app/app-13-2-2-build-27250-release/"
+	f := releaseSite(t, relRow("/v/27249", "13.2.2", "27249"), "27250")
+	f.pages["https://m.test/apk/p/app/"] = `<a href="/apk/p/app/app-13-2-2-release/">x</a><a href="/apk/p/app/app-13-2-2-build-27250-release/">y</a>`
+	f.pages[second] = "<html>" + relRow("/v/27250", "13.2.2", "27250") + " com.x</html>"
+	res, err := fetchFrom(f, AppRequest{Version: version, DestDir: t.TempDir()})
+	if err != nil || res.ReleaseURL != second || f.files != 1 {
+		t.Fatalf("%+v %v files=%d", res, err, f.files)
+	}
+}
+
+func TestAVariantWithoutADownloadIsUnavailableNotReplaced(t *testing.T) {
+	f := releaseSite(t, relRow("/v/27249", "13.2.2", "27249")+relRow("/v/27250", "13.2.2", "27250"), "27249")
+	f.pages["https://m.test/v/27250"] = "<title>v</title>"
+	_, err := fetchFrom(f, AppRequest{Version: "13.2.2 build 27250", DestDir: t.TempDir()})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) || f.files != 0 {
+		t.Fatalf("%v files=%d", err, f.files)
+	}
+	if visited(f, "post_type") || visited(f, "/v/27249") {
+		t.Errorf("looked elsewhere: %v", f.seen)
+	}
+}
+
+func TestVariantsReadTheRealReleasePage(t *testing.T) {
+	v := Variants(page(t, fx(t, "release")))
+	if len(v) != 1 || v[0].Label != version || v[0].Code != 606023231 || v[0].Type != "BUNDLE" || v[0].MinAPI != 21 {
+		t.Errorf("%+v", v)
 	}
 }
 
 func TestPickReleasePrefersExactOverCounterSuffix(t *testing.T) {
 	links := []string{"/apk/p/a/x-16-19-0-2-release/", "/apk/p/a/x-16-19-0-release/", "/apk/p/a/x-16-20-0-release/"}
-	if got := pickRelease(links, []string{"16-19-0"}); got != "/apk/p/a/x-16-19-0-release/" {
+	if got := first1(pickReleases(links, []string{"16-19-0"})); got != "/apk/p/a/x-16-19-0-release/" {
 		t.Errorf("got %q", got)
 	}
-	if got := pickRelease(links[:1], []string{"16-19-0"}); got != links[0] {
+	if got := first1(pickReleases(links[:1], []string{"16-19-0"})); got != links[0] {
 		t.Errorf("suffixed link should be used when it is the only one: %q", got)
 	}
-	if got := pickRelease(links, []string{"9-9-9"}); got != "" {
+	if got := first1(pickReleases(links, []string{"9-9-9"})); got != "" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -534,6 +675,10 @@ func TestPickVariantOnRealRowsForEachKindOfDevice(t *testing.T) {
 		{"netflix", "13.0.1 build 25028", both, 31, "/v/netflix/0"}, // a 64-bit box still runs the only (32-bit) build
 		{"netflix", "13.0.1 build 25028", only64, 31, ""},           // an arm64-only box cannot
 		{"disney", "26.16.0+rc2-2026.09.08", only64, 31, "/v/disney/0"},
+		// two builds of 13.2.2; the patches' build is listed second
+		{"netflix1322", "13.2.2 build 27250", armv7, 31, "/v/netflix1322/1"},
+		{"netflix1322", "13.2.2 build 27250", both, 31, "/v/netflix1322/1"},
+		{"netflix1322", "13.2.2", armv7, 31, "/v/netflix1322/0"}, // no build named: the first row, as before
 	}
 	for _, c := range cases {
 		got, err := PickVariant(realRows(t, c.app), c.version, c.sdk, c.device)
@@ -756,4 +901,11 @@ func TestFlareSolvesAgainWhenClearanceExpires(t *testing.T) {
 	if n := solves.Load(); n != 3 {
 		t.Errorf("solver called %d times, want 3", n)
 	}
+}
+
+func first1(s []string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	return s[0]
 }
