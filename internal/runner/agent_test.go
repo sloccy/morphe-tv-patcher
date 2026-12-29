@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/apk/apktest"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
 	"github.com/sloccy/morphe-tv-patcher/internal/sources"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
@@ -222,5 +223,22 @@ func TestNoTVIsLeftWaitingWhenEveryPatchSourceFails(t *testing.T) {
 	rg.r.Run(context.Background(), Options{})
 	if _, ok := rg.st.Preparing(d.ID); ok {
 		t.Fatal("the TV is still told the server is preparing")
+	}
+}
+
+// The TV compares what Android reports with what the patched APK says about itself, never with the
+// patches' label ("13.2.2 build 27250").
+func TestTheWantedBuildCarriesTheAPKsOwnVersion(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.6", prime)
+	rg.apkBody = func(morphe.Options) []byte {
+		return apktest.SignedAPK(map[string][]byte{
+			"AndroidManifest.xml": apktest.ManifestNamed("com.example", "13.2.2", 27250, nil, nil),
+		}, rg.cert)
+	}
+	rg.r.Run(context.Background(), Options{})
+	w, ok := rg.st.DesiredFor(d.ID, prime)
+	if !ok || w.VersionName != "13.2.2" || w.VersionCode != 27250 {
+		t.Fatalf("%+v", w)
 	}
 }

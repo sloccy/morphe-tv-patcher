@@ -77,8 +77,13 @@ type Desired struct {
 	Name             string `json:"name,omitempty"`
 	InstalledPackage string `json:"installed_package"` // what the APK is called on the TV (a clone has another name)
 	APKVersion       string `json:"apk_version"`
-	PatchesVersion   string `json:"patches_version"`
-	PatchSource      string `json:"patch_source,omitempty"`
+	// VersionName and VersionCode are what the patched APK says about itself, which is what Android
+	// reports once it is installed. APKVersion is the label the patches use ("13.2.2 build 27250"),
+	// which the TV cannot compare with that.
+	VersionName    string `json:"version_name,omitempty"`
+	VersionCode    uint32 `json:"version_code,omitempty"`
+	PatchesVersion string `json:"patches_version"`
+	PatchSource    string `json:"patch_source,omitempty"`
 	// Choice identifies the patch choice the build was made for (PatchChoice.Key, after dropping what
 	// the bundle does not have), so a changed choice is noticed like a new release is.
 	Choice         string `json:"choice,omitempty"`

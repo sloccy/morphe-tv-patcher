@@ -166,7 +166,7 @@ func TestManifestListsWhatTheDeviceShouldHaveAndServesOnlyThose(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.st.SetDesired(dev.ID, "com.amazon.amazonvideo.livingroom", store.Desired{Name: "Prime Video", APKVersion: "3.0.1",
-		PatchesVersion: "v1", ContentID: "1:abc", File: file, SHA256: sha, Size: size, AllowUninstall: true}); err != nil {
+		VersionName: "3.0.1", VersionCode: 301, PatchesVersion: "v1", ContentID: "1:abc", File: file, SHA256: sha, Size: size, AllowUninstall: true}); err != nil {
 		t.Fatal(err)
 	}
 	w := r.do("GET", "/agent/manifest", tok, nil)
@@ -176,6 +176,9 @@ func TestManifestListsWhatTheDeviceShouldHaveAndServesOnlyThose(t *testing.T) {
 	}
 	if len(m.Packages) != 1 || m.Packages[0].ContentID != "1:abc" || m.Packages[0].URL != "/agent/apk/"+sha || m.Telegram["chat"] != "42" {
 		t.Fatalf("manifest = %s", w.Body)
+	}
+	if m.Packages[0].VersionName != "3.0.1" || m.Packages[0].VersionCode != 301 {
+		t.Fatalf("the APK's own version is not in the manifest: %s", w.Body)
 	}
 	if m.Settings["interval_minutes"] != float64(60) {
 		t.Fatalf("settings = %v", m.Settings)

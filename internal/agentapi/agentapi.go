@@ -381,6 +381,8 @@ type manifestPackage struct {
 	InstalledPackage string `json:"installed_package"`
 	Name             string `json:"name"`
 	Version          string `json:"version"`
+	VersionName      string `json:"version_name,omitempty"`
+	VersionCode      uint32 `json:"version_code,omitempty"`
 	Patches          string `json:"patches"`
 	ContentID        string `json:"content_id"`
 	SHA256           string `json:"sha256"`
@@ -431,7 +433,7 @@ func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, a store.Agent)
 	}
 	for _, d := range s.Store.Desired(a.DeviceID) {
 		out.Packages = append(out.Packages, manifestPackage{Package: d.Package, InstalledPackage: d.InstalledPackage, Name: d.Name,
-			Version: d.APKVersion, Patches: d.PatchesVersion, ContentID: d.ContentID, SHA256: d.SHA256, Size: d.Size,
+			Version: d.APKVersion, VersionName: d.VersionName, VersionCode: d.VersionCode, Patches: d.PatchesVersion, ContentID: d.ContentID, SHA256: d.SHA256, Size: d.Size,
 			URL: "/agent/apk/" + d.SHA256, AllowUninstall: d.AllowUninstall, ForceSeq: d.ForceSeq})
 	}
 	if p, ok := s.Store.Preparing(a.DeviceID); ok {

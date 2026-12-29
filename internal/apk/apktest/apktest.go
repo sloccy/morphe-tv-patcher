@@ -113,6 +113,11 @@ func SignZip(z, certDER []byte) []byte {
 // <uses-permission> elements, and receiver/service/activity elements inside <application>.
 // It is enough for the readers in package apk and not a general encoder.
 func Manifest(pkg string, versionCode uint32, permissions, components []string) []byte {
+	return ManifestNamed(pkg, "", versionCode, permissions, components)
+}
+
+// ManifestNamed is Manifest with a versionName too (none when empty).
+func ManifestNamed(pkg, versionName string, versionCode uint32, permissions, components []string) []byte {
 	const androidNS = "http://schemas.android.com/apk/res/android"
 	var strs []string
 	idx := map[string]uint32{}
@@ -172,7 +177,11 @@ func Manifest(pkg string, versionCode uint32, permissions, components []string) 
 		elems = append(elems, body...)
 	}
 	ans := id(androidNS)
-	start("manifest", attr(none, "package", pkg, 0, true), attr(ans, "versionCode", "", versionCode, false))
+	top := [][]byte{attr(none, "package", pkg, 0, true), attr(ans, "versionCode", "", versionCode, false)}
+	if versionName != "" {
+		top = append(top, attr(ans, "versionName", versionName, 0, true))
+	}
+	start("manifest", top...)
 	for _, p := range permissions {
 		start("uses-permission", attr(ans, "name", p, 0, true))
 		end("uses-permission")

@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/apk"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
 
@@ -34,9 +35,14 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 		res.Alert = true
 		return res
 	}
+	var vname string
+	var vcode uint32
+	if m, err := apk.ReadManifest(p.path); err == nil { // unreadable: the TV falls back to comparing the label
+		vname, vcode = m.VersionName, m.VersionCode
+	}
 	prev, _ := r.Store.DesiredFor(c.dev.ID, pkg)
 	want := store.Desired{Name: name, InstalledPackage: p.installedPkg, APKVersion: newest, PatchesVersion: tag, PatchSource: srcID, Choice: p.choice,
-		Source: detail, ContentID: id, File: p.path, SHA256: sha, Size: size, AllowUninstall: CanRollback(p.installedPkg, ov),
+		Source: detail, ContentID: id, File: p.path, VersionName: vname, VersionCode: vcode, SHA256: sha, Size: size, AllowUninstall: CanRollback(p.installedPkg, ov),
 		ForceSeq: prev.ForceSeq, At: r.Now().Format(time.RFC3339)}
 	if o.Force {
 		want.ForceSeq++

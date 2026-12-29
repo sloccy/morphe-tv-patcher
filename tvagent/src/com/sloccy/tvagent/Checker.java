@@ -505,6 +505,9 @@ final class Checker {
         if (name.isEmpty()) name = pkg;
         String want = e.getString("content_id");
         String version = e.optString("version");
+        String wantName = e.optString("version_name", "");
+        long wantCode = e.optLong("version_code", 0);
+        String patchesTag = e.optString("patches", "");
         String sha = e.getString("sha256").toLowerCase(Locale.ROOT);
         long size = e.optLong("size");
         int forceSeq = e.optInt("force_seq", 0);
@@ -517,6 +520,8 @@ final class Checker {
         log.line(name + " (" + ip + "): wanted " + version + " " + want);
         log.line("    installed: " + (have == null ? "not installed" : have.versionName + " (code " + have.versionCode + ") "
                 + (have.error.isEmpty() ? have.contentId : "identity unreadable: " + have.error)));
+        // Android's name for the installed version, in the server's words when it is the wanted one
+        final String haveShown = have == null ? "" : Versions.shown(have.versionName, have.versionCode, wantName, wantCode, version);
         boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0) || (forceOnly && pkg.equals(only));
         boolean adopt = false;
         if (have != null && have.error.isEmpty() && have.contentId.equals(want) && !forcedAgain) {
@@ -527,12 +532,12 @@ final class Checker {
                 adopt = true;
                 log.line("    up to date, but not installed by TV Patcher: reinstalling the same build once so it can update it silently from now on");
             } else {
-                item(pkg, name, "current", "up to date (" + have.versionName + ")", have.versionName, version);
+                item(pkg, name, "current", "up to date (" + haveShown + ")", haveShown, version);
                 return;
             }
         }
-        if (have != null && !have.error.isEmpty() && have.versionName.equals(version) && !forcedAgain) {
-            item(pkg, name, "current", "same version; its identity could not be read, so it is left alone", have.versionName, version);
+        if (have != null && !have.error.isEmpty() && Versions.same(have.versionName, have.versionCode, wantName, wantCode, version) && !forcedAgain) {
+            item(pkg, name, "current", "same version; its identity could not be read, so it is left alone", haveShown, version);
             return;
         }
         if (forcedAgain) log.line("    the server asked for it to be installed again (force " + forceSeq + ")");
@@ -541,7 +546,7 @@ final class Checker {
             String cool = coolingDown(skipPlaying || forcedAgain);
             if (cool != null) {
                 log.line("    " + cool + ": " + name + " keeps what it has until then (Check now, or Run now on the page, updates it anyway)");
-                item(pkg, name, "deferred", cool, have.versionName, version);
+                item(pkg, name, "deferred", cool, haveShown, version);
                 return;
             }
         }
@@ -549,13 +554,13 @@ final class Checker {
             String busy = inUse(ip, pkg);
             if (busy != null) {
                 log.line("    " + busy + ": leaving " + name + " for the next check (Check now, or Run now on the page, updates it anyway)");
-                item(pkg, name, "deferred", "waiting, " + busy, have == null ? "" : have.versionName, version);
+                item(pkg, name, "deferred", "waiting, " + busy, haveShown, version);
                 return;
             }
         }
         if (!DeviceFacts.canInstall(ctx)) {
             String why = "TV Patcher is not allowed to install apps yet: open Settings in TV Patcher and grant “Install unknown apps”.";
-            item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
+            item(pkg, name, "pending", why, haveShown, version);
             addPending(pkg, ip, name, "permission", why);
             return;
         }
@@ -589,18 +594,18 @@ final class Checker {
             log.line("    install result: " + r);
             if (adopt) prefs.put("adopted_" + pkg, "1"); // once, whatever the answer: never a loop
             if (r.ok()) {
-                done(pkg, name, have, version, forceSeq, apk);
+                done(pkg, name, have, version, wantName, wantCode, patchesTag, forceSeq, apk);
                 return;
             }
             if (r.deferred) { // held back on purpose while someone watches: quiet, and tried again at the next check
                 log.line("    " + name + " waits until the TV is not being watched");
-                item(pkg, name, "deferred", "waiting until you are not watching", have == null ? "" : have.versionName, version);
+                item(pkg, name, "deferred", "waiting until you are not watching", haveShown, version);
                 return;
             }
             if (r.needsUser) {
                 String why = name + " is waiting for Android's confirmation. TV Patcher finishes it by itself when it is opened or the TV is turned on"
                         + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to finish in the background)") + ".";
-                item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
+                item(pkg, name, "pending", why, haveShown, version);
                 addPending(pkg, ip, name, "confirm", why);
                 return;
             }
@@ -613,14 +618,14 @@ final class Checker {
             log.line("    Android cannot replace the installed app: " + blockedWhy);
             if (!allowUninstall) {
                 String why = name + ": " + blockedWhy + ", and uninstalling is switched off for it on the server (allow_uninstall). Uninstall " + ip + " on the TV by hand; you will have to log in again.";
-                item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
+                item(pkg, name, "failed", why, haveShown, version);
                 problems.add(new Problem("app:" + pkg, why, true));
                 return;
             }
             if (confirmLauncher() == null) {
                 String why = name + " must be uninstalled first (" + blockedWhy + "), and you will have to log in again. TV Patcher does it by itself when it is opened or the TV is turned on"
                         + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to do it in the background)") + ".";
-                item(pkg, name, "pending", why, have == null ? "" : have.versionName, version);
+                item(pkg, name, "pending", why, haveShown, version);
                 addPending(pkg, ip, name, "uninstall", why);
                 return;
             }
@@ -628,12 +633,12 @@ final class Checker {
             Installer.Result u = Installer.uninstall(ctx, ip, confirmLauncher(), log);
             log.line("    uninstall result: " + u);
             if (u.deferred) {
-                item(pkg, name, "deferred", "waiting until you are not watching", have == null ? "" : have.versionName, version);
+                item(pkg, name, "deferred", "waiting until you are not watching", haveShown, version);
                 return;
             }
             if (!u.ok()) {
                 String why = name + ": the uninstall did not happen (" + u.message + ")";
-                item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
+                item(pkg, name, "failed", why, haveShown, version);
                 problems.add(new Problem("app:" + pkg, why, true));
                 return;
             }
@@ -641,12 +646,12 @@ final class Checker {
             r = Installer.install(ctx, apk, ip, confirmLauncher(), log);
             log.line("    install result after the uninstall: " + r);
             if (r.ok()) {
-                done(pkg, name, null, version, forceSeq, apk);
+                done(pkg, name, null, version, wantName, wantCode, patchesTag, forceSeq, apk);
                 return;
             }
         }
         String why = name + ": install failed. " + (r == null ? "" : r.toString());
-        item(pkg, name, "failed", why, have == null ? "" : have.versionName, version);
+        item(pkg, name, "failed", why, haveShown, version);
         problems.add(new Problem("app:" + pkg, why, true));
     }
 
@@ -686,14 +691,18 @@ final class Checker {
         }
     }
 
-    private void done(String pkg, String name, Installed before, String version, int forceSeq, File apk) {
+    private void done(String pkg, String name, Installed before, String version, String wantName, long wantCode, String patchesTag, int forceSeq, File apk) {
         prefs.putInt("force_" + pkg, forceSeq);
         prefs.put("adopted_" + pkg, "1");
         //noinspection ResultOfMethodCallIgnored
         apk.delete();
-        String from = before == null ? "new" : before.versionName;
+        boolean sameVersion = before != null && Versions.same(before.versionName, before.versionCode, wantName, wantCode, version);
+        String from = before == null ? "new" : Versions.shown(before.versionName, before.versionCode, wantName, wantCode, version);
         item(pkg, name, "installed", "installed " + version + " (was " + from + ")", version, version);
-        String line = name + " " + (before == null || before.versionName.isEmpty() ? "" : before.versionName + " → ") + version;
+        // the same version again means new patches, and saying "13.2.2 → 13.2.2" would read as an update that did nothing
+        String line;
+        if (sameVersion) line = name + " " + version + (patchesTag.isEmpty() ? ", rebuilt" : ", new patches " + patchesTag);
+        else line = name + " " + (before == null || before.versionName.isEmpty() ? "" : from + " → ") + version;
         installed.add(line);
         String b = prefs.get("batch_installed");
         prefs.put("batch_installed", b.isEmpty() ? line : b + "\n" + line); // kept until the whole set is in, then said once
