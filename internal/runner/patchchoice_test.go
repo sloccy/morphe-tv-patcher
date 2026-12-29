@@ -436,3 +436,29 @@ func TestTwoOptionalPatchesThatFailAreBothLeftOut(t *testing.T) {
 		t.Fatalf("%d patch runs, notes %v", rg.patches, rg.notes)
 	}
 }
+
+// A TV that takes every new build, each a day or two after it is offered, is never "behind for a week":
+// the wait starts over each time it catches up.
+func TestATVThatKeepsUpWithNewBuildsIsNeverStale(t *testing.T) {
+	rg := newRig(t)
+	rg.r.Cfg.AgentStaleAfter = 7 * day
+	rg.device(t, "TV", "10.0.0.8", prime)
+	build := 0
+	rg.apkBody = func(morphe.Options) []byte { // every patches release changes what the app installs
+		return apktest.SignedAPK(map[string][]byte{"AndroidManifest.xml": []byte("manifest"),
+			"classes.dex": []byte(fmt.Sprintf("build %d", build))}, rg.cert)
+	}
+	for i := range 8 {
+		build = i
+		rg.bundle(t, fmt.Sprintf("v%d", i), patches.Patch{Name: fmt.Sprintf("P%d", i)})
+		rg.r.Run(context.Background(), Options{})
+		rg.now = rg.now.Add(2 * day)
+		rg.r.Run(context.Background(), Options{}) // the TV has not taken it yet: the wait starts
+		rg.tvTakes()
+		rg.now = rg.now.Add(time.Hour)
+		rg.r.Run(context.Background(), Options{}) // it has: the wait is over
+	}
+	if len(rg.notes) != 0 {
+		t.Fatalf("notes %v", rg.notes)
+	}
+}

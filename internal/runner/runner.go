@@ -876,7 +876,7 @@ func (r *Runner) noteFailureAfter(key string, err error, fatal bool, after int) 
 // noteRecovered clears the failure counters and says whether an alert had gone out before.
 func (r *Runner) noteRecovered(key string) bool {
 	was := r.Store.App(key).LastFetchAlert != 0
-	if r.Store.App(key).FetchFailures != 0 || was {
+	if st := r.Store.App(key); st.FetchFailures != 0 || was || st.FirstFailure != 0 {
 		_ = r.Store.UpdateApp(key, func(a *store.AppState) {
 			a.FetchFailures, a.LastFetchError, a.LastFetchAlert, a.FirstFailure = 0, "", 0, 0
 		})
