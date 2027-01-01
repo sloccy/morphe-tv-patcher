@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
+	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
+	"github.com/sloccy/morphe-tv-patcher/internal/sources"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
 
@@ -92,12 +93,18 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		}
 		h.Reasons = append(h.Reasons, name(pkg)+": "+strings.TrimPrefix(t.Message, name(pkg)+": "))
 	}
-	var blocked []string // one reason for all of them, not one each
+	var blocked []string                       // one reason for all of them, not one each
+	fetch := func(pkg string) store.AppState { // how getting this app for this TV's CPU went
+		if row.Info == nil {
+			return store.AppState{}
+		}
+		return s.Store.App(store.FetchKey(pkg, abi.Key(row.Info.ABIs)))
+	}
 	for _, e := range row.Effective {
-		if st := s.Store.App(e.Package); st.FetchFailures > 0 {
+		if st := fetch(e.Package); st.FetchFailures > 0 {
 			failing++
 			serious = serious || st.LastFetchAlert != 0 || st.FetchFailures >= seriousAfter
-			if apkmirror.IsBlocked(st.LastFetchError) {
+			if st.LastFetchError == sources.TurnedAway {
 				blocked = append(blocked, name(e.Package))
 				continue
 			}
@@ -106,12 +113,12 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 	}
 	if len(blocked) > 0 {
 		slices.Sort(blocked)
-		h.Reasons = append(h.Reasons, "APKMirror is not letting the server download at the moment: "+strings.Join(blocked, ", ")+". It tries again by itself; if it lasts, add the files under Last run.")
+		h.Reasons = append(h.Reasons, sources.TurnedAway+": "+strings.Join(blocked, ", ")+". It tries again by itself; if it lasts, add the files under Last run.")
 	}
 	// What the last run said about this TV that is not in those records: a patch that failed, no build
 	// for its CPU, no CPU known yet.
 	for _, res := range row.Last {
-		if !res.OK && (res.Package == "" || s.Store.App(res.Package).FetchFailures == 0) {
+		if !res.OK && (res.Package == "" || fetch(res.Package).FetchFailures == 0) {
 			failing++
 			serious = serious || !res.Retrying // the same rule as for the message
 			h.Reasons = append(h.Reasons, res.Message)

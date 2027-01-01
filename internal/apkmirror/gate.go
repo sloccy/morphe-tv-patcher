@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"sync"
 	"time"
+
+	"github.com/sloccy/morphe-tv-patcher/internal/flaresolverr"
 )
 
 // Priority orders waiters at the Gate: real downloads go ahead of background probing.
@@ -149,6 +151,8 @@ func (g *Gate) release(err error) {
 		g.strikes = 0
 	case errors.Is(err, ErrChallenge) && g.challenges < challengeLimit:
 		// one app's pages; everything else stays reachable
+	case errors.Is(err, flaresolverr.ErrUnavailable):
+		// our own sidecar is down; the site has said nothing
 	case errors.Is(err, ErrBlocked):
 		cool := g.Cooldown << min(g.strikes, 10)
 		if g.MaxCool > 0 && cool > g.MaxCool {

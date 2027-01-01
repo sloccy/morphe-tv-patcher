@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/runner"
+	"github.com/sloccy/morphe-tv-patcher/internal/sources"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
 
@@ -20,6 +20,7 @@ func TestHealthOfATV(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	ago := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
 	const pkg = "com.netflix.ninja"
+	fetchKey := store.FetchKey(pkg, "armeabi-v7a")
 	trouble := func(kind string, n int) func(*store.Agent) {
 		return func(a *store.Agent) {
 			a.Troubles = map[string]store.Trouble{pkg: {Kind: kind, Count: n, Message: "Netflix: it says no"}}
@@ -57,14 +58,14 @@ func TestHealthOfATV(t *testing.T) {
 			st.SetPreparing(id, store.Prep{Total: 2})
 		}, "updating", "busy", ""},
 		{"the download keeps failing", nil, func(st *store.Store, _ *fakeBackend, _ string) {
-			_ = st.UpdateApp(pkg, func(a *store.AppState) { a.FetchFailures, a.LastFetchError = 4, "APKMirror blocked it" })
+			_ = st.UpdateApp(fetchKey, func(a *store.AppState) { a.FetchFailures, a.LastFetchError = 4, "APKMirror blocked it" })
 		}, "failed", "bad", "APKMirror blocked it"},
 		{"the patch failed", nil, func(_ *store.Store, fb *fakeBackend, _ string) {
 			fb.status.Results = []runner.Result{{Device: "Den", Package: pkg, Message: "Netflix: patching failed"}}
 		}, "failed", "bad", "patching failed"},
 		{"APKMirror turns us away", nil, func(st *store.Store, _ *fakeBackend, _ string) {
-			_ = st.UpdateApp(pkg, func(a *store.AppState) {
-				a.FetchFailures, a.LastFetchError = 1, "apkmirror: "+apkmirror.ErrChallenge.Error()+": https://example.com/long"
+			_ = st.UpdateApp(fetchKey, func(a *store.AppState) {
+				a.FetchFailures, a.LastFetchError = 1, sources.TurnedAway
 			})
 		}, "retrying", "warn", "at the moment: Netflix Android TV. It tries again"},
 		{"the source was away once", nil, func(_ *store.Store, fb *fakeBackend, _ string) {
@@ -74,7 +75,7 @@ func TestHealthOfATV(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv, s, fb := setup(t)
 			s.Interval, s.AlertAfter, s.Now = time.Hour, 7*24*time.Hour, func() time.Time { return now }
-			e, _, err := s.Store.NewEnrollment("Den", "", "10.0.0.4", nil, 34, now)
+			e, _, err := s.Store.NewEnrollment("Den", "", "10.0.0.4", []string{"armeabi-v7a"}, 34, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,6 +157,12 @@ func TestSavingStartsTheWork(t *testing.T) {
 		}
 		if fb.soon != i+1 {
 			t.Errorf("%s %s did not ask for a run", c.method, c.path)
+		}
+	}
+	for _, path := range []string{"/api/sets/everyone", "/api/sources/" + defSrc} { // the TVs are not to be offered its apps any more
+		n := fb.soon
+		if code, body := do(t, srv, "DELETE", path, "", nil); code != 200 || fb.soon != n+1 {
+			t.Errorf("%s: %d %s, run asked for: %v", path, code, body, fb.soon > n)
 		}
 	}
 	n := fb.soon

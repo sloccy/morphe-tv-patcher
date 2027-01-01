@@ -23,7 +23,7 @@ agent: $(KEY) ## the TV app, signed with a local key, and its checks
 
 $(KEY):
 	mkdir -p $(@D)
-	keytool -genkeypair -keystore $@ -storetype PKCS12 -storepass tvagent -alias tvagent -keyalg RSA -keysize 2048 -validity 10000 -dname CN=tvagent-dev
+	keytool -genkeypair -keystore $@ -storetype PKCS12 -storepass tvagent -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname CN=tvagent-dev
 
 # Real downloads and real patching, a pretend TV. Needs .local/morphe/morphe.jar. E2E_APPS=all takes every app.
 e2e:

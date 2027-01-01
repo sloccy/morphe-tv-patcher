@@ -28,6 +28,7 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 	failed := func(err error) Result {
 		res.Message = fmt.Sprintf("%s on %s: %v", name, c.dev.Name, err)
 		res.Short = fmt.Sprintf("%s on %s: the patched file cannot be used (%v)", name, c.dev.Name, err)
+		r.again = true
 		res.Alert = r.noteFailure(failKey, err, false)
 		res.Retrying = r.unreported(failKey)
 		return res
@@ -47,6 +48,9 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 		vname, vcode = m.VersionName, m.VersionCode
 	}
 	prev, _ := r.Store.DesiredFor(c.dev.ID, pkg)
+	r.mu.Lock()
+	delete(r.gone, sha) // there again, should it be the very same file
+	r.mu.Unlock()
 	want := store.Desired{Name: name, InstalledPackage: p.installedPkg, APKVersion: newest, PatchesVersion: tag, PatchSource: srcID, Choice: p.choice,
 		Source: detail, ContentID: id, File: p.path, VersionName: vname, VersionCode: vcode, SHA256: sha, Size: size, AllowUninstall: CanRollback(p.installedPkg, ov),
 		ForceSeq: prev.ForceSeq, At: r.Now().Format(time.RFC3339)}
@@ -101,6 +105,8 @@ type fileSum struct{ id, sha string }
 // interrupted). Reading it is only needed again when the file changes.
 func (r *Runner) intact(w store.Desired) bool {
 	id := fileID(w.File)
+	r.sumMu.Lock()
+	defer r.sumMu.Unlock()
 	s, ok := r.sums[w.File]
 	if !ok || s.id != id {
 		sha, _, err := fileSHA(w.File)
@@ -112,6 +118,26 @@ func (r *Runner) intact(w store.Desired) bool {
 		r.sums[w.File] = s
 	}
 	return s.sha == w.SHA256
+}
+
+// Serve says whether the file published as w can be given to a TV. If not, a run that starts soon builds
+// it again, even if the TV already has the app: it may be installing it anew.
+func (r *Runner) Serve(w store.Desired) bool {
+	if r.intact(w) {
+		return true
+	}
+	r.mu.Lock()
+	r.gone[w.SHA256] = true
+	r.mu.Unlock()
+	r.Soon()
+	return false
+}
+
+// asked says whether a TV asked for this file and could not have it.
+func (r *Runner) asked(sha string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gone[sha]
 }
 
 func fileSHA(path string) (sha string, size int64, err error) {
@@ -138,6 +164,7 @@ func (r *Runner) commit(c *conn) []Result {
 	}
 	failKey := "publish:" + c.dev.ID
 	if err := r.Store.SetDesiredBatch(c.dev.ID, staged); err != nil {
+		r.again = true
 		alert := r.noteFailure(failKey, err, false)
 		return []Result{{Device: c.dev.Name, OK: false, Alert: alert, Retrying: r.unreported(failKey), Short: c.dev.Name + ": could not publish its apps",
 			Message: fmt.Sprintf("%s: the apps are built but could not be recorded for the TV: %v", c.dev.Name, err)}}

@@ -374,6 +374,10 @@ func OpenExclusive(dir string, patience time.Duration) (*Store, error) {
 	return s, nil
 }
 
+// FetchKey is where failures to get an app are counted (see App). Each CPU list has its own count: it has
+// its own file, and one that arrives says nothing about the other.
+func FetchKey(pkg, cpus string) string { return "fetch:" + pkg + ":" + cpus }
+
 // ReadOnly says whether another process owns the files.
 func (s *Store) ReadOnly() bool { return s.readonly }
 

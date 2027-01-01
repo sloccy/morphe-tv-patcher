@@ -208,7 +208,7 @@ func cmdRun() error {
 
 	agent := &agentapi.Server{Store: a.st, Version: version, AgentAPK: a.cfg.AgentAPK, Interval: a.cfg.AgentInterval,
 		AlertAfter: a.cfg.AgentAlertAfter, UpdateCooldown: a.cfg.AgentUpdateCooldown, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat,
-		Paired: a.runner.Soon,
+		Paired: a.runner.Soon, Servable: a.runner.Serve,
 		Notify: func(_ context.Context, text string) { a.tg.Queue(text) }} // a TV's request does not wait for Telegram
 	srv := &http.Server{
 		Addr: net.JoinHostPort(strings.Trim(a.cfg.WebBind, "[]"), strconv.Itoa(a.cfg.WebPort)),

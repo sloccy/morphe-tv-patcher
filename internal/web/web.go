@@ -853,6 +853,7 @@ func (s *Server) removeSet(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err.Error())
 		return
 	}
+	s.Backend.Soon() // the TVs are offered its apps until a run has dropped them
 	slog.Info("app set removed", "set", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -903,6 +904,7 @@ func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err.Error())
 		return
 	}
+	s.Backend.Soon()
 	slog.Warn("patch source removed", "id", r.PathValue("id"), "apps_dropped", removed)
 	writeJSON(w, http.StatusOK, map[string]int{"apps_dropped": removed})
 }

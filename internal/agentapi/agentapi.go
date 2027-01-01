@@ -36,6 +36,9 @@ type Server struct {
 	Interval time.Duration
 	// AlertAfter is how long an enrolled TV may stay silent before CheckSilence says so (0 = never).
 	AlertAfter time.Duration
+	// Servable, if set, says whether a published file is still there and unchanged, and sees to it that
+	// it is built again if not.
+	Servable func(store.Desired) bool
 	// Paired, if set, is called when a TV has been paired: its apps can be built now.
 	Paired func()
 	// UpdateCooldown is the least time between two sets of updates on a TV (0 = none).
@@ -460,6 +463,10 @@ func (s *Server) apkFile(w http.ResponseWriter, r *http.Request, a store.Agent) 
 	}
 	for _, d := range s.Store.Desired(a.DeviceID) {
 		if d.SHA256 == sha {
+			if s.Servable != nil && !s.Servable(d) {
+				fail(w, http.StatusServiceUnavailable, "the server no longer has this file and is building it again; the next check gets it")
+				return
+			}
 			serveFile(w, r, d.File, d.Package+".apk")
 			return
 		}

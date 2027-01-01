@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 	"github.com/sloccy/morphe-tv-patcher/internal/sources"
@@ -29,13 +28,13 @@ func TestAProblemCountsAsReportedOnlyOnceTheMessageIsHandedOver(t *testing.T) {
 	rg.device(t, "TV", "10.0.0.6", netflix, prime) // Prime Video is handled first
 	rg.fetchErrFor = map[string]error{prime: tampered}
 	marked := int64(-1)
-	rg.atPatch(func(string) { marked = rg.st.App(prime).LastFetchAlert }) // Netflix is being patched: a restart here...
+	rg.atPatch(func(string) { marked = rg.fetchState(prime).LastFetchAlert }) // Netflix is being patched: a restart here...
 	rg.r.Run(context.Background(), Options{})
 	if marked != 0 {
 		t.Fatal("...would lose the message: the failure is already marked as reported")
 	}
-	if len(rg.notes) != 1 || rg.st.App(prime).LastFetchAlert == 0 {
-		t.Fatalf("after the run: %v %+v", rg.notes, rg.st.App(prime))
+	if len(rg.notes) != 1 || rg.fetchState(prime).LastFetchAlert == 0 {
+		t.Fatalf("after the run: %v %+v", rg.notes, rg.fetchState(prime))
 	}
 }
 
@@ -50,7 +49,7 @@ func TestShuttingDownIsNotAFailure(t *testing.T) {
 		return nil, c.Err()
 	}
 	rg.r.Run(ctx, Options{})
-	if rg.st.App(netflix).FetchFailures+rg.st.App(prime).FetchFailures != 0 || rg.fetches != 1 {
+	if rg.fetchState(netflix).FetchFailures+rg.fetchState(prime).FetchFailures != 0 || rg.fetches != 1 {
 		t.Fatalf("a restart counted as a failed download (%d fetches)", rg.fetches)
 	}
 }
@@ -355,7 +354,7 @@ func TestAFailureThatMayPassIsTriedAgainSoonAndNotCountedTwice(t *testing.T) {
 		defer mu.Unlock()
 		tries++
 		if away {
-			return nil, &sources.FetchError{Attempts: []string{apkmirror.ErrChallenge.Error()}}
+			return nil, &sources.FetchError{Attempts: []string{"apkmirror: a browser check"}, Blocked: true}
 		}
 		return orig(ctx, x, sdk)
 	}
@@ -374,7 +373,7 @@ func TestAFailureThatMayPassIsTriedAgainSoonAndNotCountedTwice(t *testing.T) {
 		t.Fatal(what)
 	}
 	until("it is not tried again", func() bool { mu.Lock(); defer mu.Unlock(); return tries >= 4 })
-	if n := rg.st.App(prime).FetchFailures; n != 1 {
+	if n := rg.fetchState(prime).FetchFailures; n != 1 {
 		t.Errorf("four tries in one interval count as %d failures", n)
 	}
 	mu.Lock()
@@ -383,5 +382,112 @@ func TestAFailureThatMayPassIsTriedAgainSoonAndNotCountedTwice(t *testing.T) {
 	until("it did not recover", func() bool { _, ok := rg.st.DesiredFor("tv", prime); return ok })
 	if len(rg.notes) != 0 {
 		t.Errorf("messages about something that passed: %q", rg.notes)
+	}
+}
+
+func TestEachCPUHasItsOwnCountOfFailedDownloads(t *testing.T) {
+	rg := newRig(t)
+	rg.abis["10.0.0.7"] = []string{"arm64-v8a", "armeabi-v7a"}
+	rg.device(t, "Old", "10.0.0.6", prime)
+	rg.device(t, "New", "10.0.0.7", prime)
+	orig := rg.r.Deps.Fetch
+	rg.r.Deps.Fetch = func(ctx context.Context, x sources.App, sdk int) (*sources.Fetched, error) {
+		if x.ABIs[0] == "arm64-v8a" {
+			return orig(ctx, x, sdk)
+		}
+		return nil, &sources.FetchError{Attempts: []string{"gone"}}
+	}
+	for range 3 {
+		rg.r.Run(context.Background(), Options{})
+	}
+	if len(rg.notes) != 1 {
+		t.Fatalf("one TV never gets the app and the other does: %d messages", len(rg.notes))
+	}
+}
+
+// What a TV asks for and cannot have is built again, even if it has the app: it may be installing it anew.
+func TestAFileATVAsksForInVainIsBuiltAgain(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.6", prime)
+	rg.r.Run(context.Background(), Options{})
+	rg.tvTakes()
+	w, _ := rg.st.DesiredFor(d.ID, prime)
+	if !rg.r.Serve(w) {
+		t.Fatal("the file is there")
+	}
+	if err := os.Remove(w.File); err != nil {
+		t.Fatal(err)
+	}
+	if rg.r.Serve(w) {
+		t.Fatal("the file is gone")
+	}
+	select {
+	case <-rg.r.changed:
+	default:
+		t.Fatal("no run was asked for")
+	}
+	rg.r.Run(context.Background(), Options{Extra: true})
+	if w, _ = rg.st.DesiredFor(d.ID, prime); !rg.r.Serve(w) {
+		t.Fatal("it was not built again")
+	}
+	n := rg.patches
+	rg.r.Run(context.Background(), Options{})
+	if rg.patches != n {
+		t.Error("and it is built once, not at every run")
+	}
+}
+
+func TestWhatIsTriedAgain(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	rg.r.Cfg.FailuresBeforeAlert = 1
+	run := func() bool { rg.r.Run(context.Background(), Options{}); return rg.r.again }
+	if run() {
+		t.Error("nothing went wrong")
+	}
+	rg.sourceErr[defSrc] = errors.New("GitHub is away") // the cached bundle is used, and all apps are fine
+	for range 2 {
+		if !run() {
+			t.Error("a repository that was away is asked again soon, reported or not")
+		}
+	}
+	delete(rg.sourceErr, defSrc)
+	rg.device(t, "Other", "10.0.0.7", netflix)
+	rg.fetchErrFor = map[string]error{netflix: tampered}
+	if run() {
+		t.Error("a file with the wrong signature stays wrong")
+	}
+}
+
+func TestWhenTheNextRunIs(t *testing.T) {
+	rg := newRig(t)
+	rg.r.Cfg.Interval, rg.r.Retry, rg.r.Settle = 6*time.Hour, 30*time.Minute, 0
+	rg.device(t, "TV", "10.0.0.6", prime)
+	var tries atomic.Int32
+	rg.r.Deps.Fetch = func(context.Context, sources.App, int) (*sources.Fetched, error) {
+		tries.Add(1)
+		return nil, &sources.FetchError{Attempts: []string{"x"}, Blocked: true}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { rg.r.Loop(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	wait := func(runs int32) {
+		t.Helper()
+		for range 300 {
+			if tries.Load() >= runs && !rg.r.Status().Running && time.Until(rg.r.Status().NextAt) > time.Minute {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("run %d did not happen", runs)
+	}
+	wait(1)
+	for i := range int32(3) { // saving while it fails does not push the retry away
+		rg.r.Soon()
+		wait(i + 2)
+	}
+	if in := time.Until(rg.r.Status().NextAt); in > 31*time.Minute {
+		t.Errorf("the next try is in %s", in)
 	}
 }

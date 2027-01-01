@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
-	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/config"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
@@ -127,7 +126,11 @@ type Runner struct {
 	// reported once the message has been handed over, so a restart in the middle of a run (which can
 	// take an hour) does not lose the only message there would ever be.
 	said  map[string]saidMark
-	extra bool               // the run under way is an extra one (Options.Extra)
+	extra bool // the run under way is an extra one (Options.Extra)
+	again bool // the run met something that may well have passed by the time it is tried again
+	// gone holds the checksums of published files that TVs asked for in vain (see Serve).
+	gone  map[string]bool
+	sumMu sync.Mutex
 	sums  map[string]fileSum // checksums of published files, by path
 }
 
@@ -137,7 +140,7 @@ type saidMark struct{ fatal bool }
 // New makes a Runner.
 func New(cfg config.Config, st *store.Store, d Deps, notify func(context.Context, string)) *Runner {
 	return &Runner{Cfg: cfg, Store: st, Deps: d, Notify: notify, Now: time.Now, wake: make(chan Options, 1), changed: make(chan struct{}, 1), Settle: time.Minute, Retry: 30 * time.Minute,
-		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{}, said: map[string]saidMark{}, sums: map[string]fileSum{}}
+		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{}, said: map[string]saidMark{}, gone: map[string]bool{}, sums: map[string]fileSum{}}
 }
 
 // Status returns a copy of the current status.
@@ -283,41 +286,48 @@ func (r *Runner) Soon() {
 	}
 }
 
+// agenda is when runs start by themselves.
+type agenda struct {
+	scheduled time.Time // the next ordinary run
+	extra     time.Time // an extra one before that; zero when none is needed
+	retry     bool      // the extra run is there because something failed, not because the settings changed
+}
+
 // Loop runs once at start-up, then every Interval, when triggered, soon after a change of the
 // settings, and again after a run with failures that may pass, until ctx ends. One goroutine, so two
 // runs can never overlap.
 func (r *Runner) Loop(ctx context.Context) {
-	opts, wait := Options{}, r.Retry
-	scheduled, extra := time.Now(), time.Time{} // when the next ordinary and the next extra run are due; no extra when zero
+	var opts Options
+	next, wait, retrying := agenda{scheduled: time.Now()}, r.Retry, false
 	for {
-		results := r.Run(ctx, opts)
-		// a run for one TV or a few apps does not stand in for the ones that are due
-		if opts.DeviceID == "" && len(opts.Packages) == 0 {
+		r.Run(ctx, opts)
+		if opts.DeviceID == "" && len(opts.Packages) == 0 { // a run for one TV or a few apps does not stand in for the ones that are due
+			next.extra = time.Time{}
 			if !opts.Extra {
-				scheduled, wait = time.Now().Add(r.Cfg.Interval), r.Retry
-			}
-			extra = time.Time{}
-			if slices.ContainsFunc(results, func(x Result) bool { return !x.OK && x.Retrying }) {
-				// A site that was blocking us or a server that was away is usually back long before
-				// the next scheduled run. What worked is not done again.
-				extra = time.Now().Add(wait)
-				wait *= 2
+				next.scheduled, wait = time.Now().Add(r.Cfg.Interval), r.Retry
 			}
 		}
+		if retrying {
+			wait *= 2
+		}
+		// A site that was blocking us or a server that was away is usually back long before the next
+		// scheduled run. What worked is not done again.
+		if r.again && next.extra.IsZero() {
+			next.extra, next.retry = time.Now().Add(wait), true
+		}
 		var ok bool
-		if opts, extra, ok = r.await(ctx, scheduled, extra); !ok {
+		if opts, retrying, ok = r.await(ctx, &next); !ok {
 			return
 		}
 	}
 }
 
-// await waits for the next run and returns what to do in it, and when an extra run is still due; ok
-// is false when ctx ended.
-func (r *Runner) await(ctx context.Context, scheduled, extra time.Time) (o Options, stillDue time.Time, ok bool) {
+// await waits for the next run and returns what to do in it, and whether it is a retry; ok is false when ctx ended.
+func (r *Runner) await(ctx context.Context, a *agenda) (o Options, retry, ok bool) {
 	for {
-		next, due := scheduled, Options{}
-		if !extra.IsZero() && extra.Before(scheduled) {
-			next, due = extra, Options{Extra: true}
+		next, due := a.scheduled, Options{}
+		if !a.extra.IsZero() && a.extra.Before(a.scheduled) {
+			next, due = a.extra, Options{Extra: true}
 		}
 		r.mu.Lock()
 		r.status.NextAt = next
@@ -326,15 +336,15 @@ func (r *Runner) await(ctx context.Context, scheduled, extra time.Time) (o Optio
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return Options{}, extra, false
+			return Options{}, false, false
 		case o = <-r.wake:
 			timer.Stop()
-			return o, extra, true
+			return o, false, true
 		case <-r.changed:
 			timer.Stop()
-			extra = time.Now().Add(r.Settle)
+			a.extra, a.retry = time.Now().Add(r.Settle), false
 		case <-timer.C:
-			return due, extra, true
+			return due, due.Extra && a.retry, true
 		}
 	}
 }
@@ -368,7 +378,7 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 	r.status.Running, r.status.StartedAt, r.status.Steps = true, r.Now(), nil
 	r.mu.Unlock()
 
-	r.said, r.extra = map[string]saidMark{}, o.Extra
+	r.said, r.extra, r.again = map[string]saidMark{}, o.Extra, false
 	var results []Result
 	if !o.NoDevice && !o.DryRun {
 		results = append(r.housekeeping(), r.stale()...) // before the pass, while what is wanted is still what the TVs have had a chance to take
@@ -573,6 +583,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 		}
 		ld := srcs[k.src]
 		if ld.err != nil {
+			r.again = true
 			alert := r.noteFailure("source:"+k.src, ld.err, false)
 			for i, c := range byApp[k] {
 				out = append(out, Result{Device: c.dev.Name, Package: k.pkg, Name: patches.PrettyName(k.pkg), OK: false, Alert: alert && i == 0, Retrying: r.unreported("source:" + k.src), Short: "Patch source " + ld.src.Repo + " unavailable",
@@ -583,6 +594,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 		}
 		if ld.warn != "" {
 			// running on the cached bundle: say so (once the failure repeats), then carry on
+			r.again = true
 			if r.noteFailure("source:"+k.src, errors.New(ld.warn), false) && !warned[k.src] {
 				warned[k.src] = true
 				out = append(out, Result{OK: false, Alert: true, Short: "Patch source " + ld.src.Repo + " unreachable, using the cached bundle", Message: fmt.Sprintf("patch source %s is unreachable and its apps are running on a cached bundle: %s. If the repository is gone for good, remove it on the page.", ld.src.Repo, ld.warn)})
@@ -650,7 +662,7 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 			// app has reported it. Either way there is nothing to build.
 			// The exception is a file that a TV still has to take and that is no longer what it was promised.
 			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID && w.Choice == choice &&
-				((has && in.ContentID == w.ContentID) || r.intact(w)) {
+				((has && in.ContentID == w.ContentID && !r.asked(w.SHA256)) || r.intact(w)) {
 				state := "queued for the TV, which takes it at its next check"
 				if has && in.ContentID == w.ContentID && in.APKVersion == newest {
 					state = "up to date"
@@ -703,6 +715,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			sdk = c.sdk
 		}
 	}
+	fetchKey := store.FetchKey(pkg, key)
 	r.step(gc, "Downloading "+name)
 	listed, _ := ld.list.App(pkg)
 	fetched, err := r.Deps.Fetch(ctx, sources.App{Package: pkg, Name: name, Version: newest, Codes: listed.Codes(newest), Sources: ov.Sources,
@@ -728,17 +741,22 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			}
 			return out
 		}
-		alert := r.noteFailure(pkg, err, fe != nil && fe.Fatal)
-		n := r.Store.App(pkg).FetchFailures
+		fatal := fe != nil && fe.Fatal
+		r.again = r.again || !fatal
+		if fe != nil && fe.Blocked {
+			err = errors.New(sources.TurnedAway)
+		}
+		alert := r.noteFailure(fetchKey, err, fatal)
+		n := r.Store.App(fetchKey).FetchFailures
 		msg := fmt.Sprintf("%s: cannot get %s (%d cycle%s in a row): %v. Add the file on the web page, or drop it into %s/ (newest supported version; no fallback to older)",
 			name, newest, n, plural(n), err, filepath.Join(r.Cfg.Input(), pkg))
-		if fe != nil && !fe.Fatal && apkmirror.IsBlocked(err.Error()) { // the log has the details
-			msg = fmt.Sprintf("%s: APKMirror is not letting the server download %s at the moment. It tries again by itself; you can also add the file here", name, newest)
+		if fe != nil && fe.Blocked {
+			msg = fmt.Sprintf("%s: %s, so there is no %s yet. It tries again by itself; you can also add the file here", name, sources.TurnedAway, newest)
 		}
 		get := r.getURL(pkg, newest, ov.APKMirror)
 		for i, c := range gc {
 			x := res(c, false, msg)
-			x.Retrying = r.unreported(pkg)
+			x.Retrying = r.unreported(fetchKey)
 			x.Alert = alert && i == 0 // one message per app and CPU group, not per device
 			x.Short = fmt.Sprintf("%s: cannot download %s. Add the file on the page, under Last run", name, newest)
 			if fe != nil && fe.Fatal {
@@ -758,7 +776,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			a.CacheFiles[fetched.Path] = newest
 		})
 	}
-	r.noteRecovered(pkg)
+	r.noteRecovered(fetchKey)
 
 	// Patch once for this input file, unless this very build was made before and its result is
 	// still on disk: earlier, or a moment ago for TVs with another CPU list that get the same
@@ -823,6 +841,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		// A patch that does not apply fails the same way every time, so that is said at once. Anything
 		// else (Java ran out of memory, the disk was full) gets the usual few tries.
 		_, certain := errors.AsType[*morphe.PatchError](patchErr)
+		r.again = r.again || !certain
 		alertPatch = r.noteFailure(failKey, patchErr, certain)
 	}
 	p := &patched{path: out2, err: patchErr, installedPkg: pkg, choice: choice}

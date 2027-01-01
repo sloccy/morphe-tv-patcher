@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/abi"
 	"github.com/sloccy/morphe-tv-patcher/internal/apk/apktest"
 	"github.com/sloccy/morphe-tv-patcher/internal/config"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
@@ -148,6 +149,11 @@ func (rg *rig) tvTakes() {
 				PatchSource: w.PatchSource, Source: w.Source, ContentID: w.ContentID, InstalledPackage: w.InstalledPackage, InstalledAt: rg.now.Format(time.RFC3339)})
 		}
 	}
+}
+
+// fetchState is how getting an app went for the boxes that report the default CPU list.
+func (rg *rig) fetchState(pkg string) store.AppState {
+	return rg.st.App(store.FetchKey(pkg, abi.Key(rg.cpu(""))))
 }
 
 func (rg *rig) latest(src store.Source) (*patches.Release, error) {
@@ -289,7 +295,7 @@ func TestFetchFailureAlertRules(t *testing.T) {
 	if len(rg.notes) != 0 {
 		t.Errorf("the TV announces what it installs; the server says nothing when it merely recovers: %v", rg.notes)
 	}
-	if a := rg.st.App(prime); a.FetchFailures != 0 || a.LastFetchAlert != 0 {
+	if a := rg.fetchState(prime); a.FetchFailures != 0 || a.LastFetchAlert != 0 {
 		t.Errorf("counters not cleared: %+v", a)
 	}
 }
@@ -501,7 +507,7 @@ func TestNoBuildForThisCPUIsOneQuietMessageNotAFailureCount(t *testing.T) {
 	if res[0].OK || !res[0].Alert || !strings.Contains(res[0].Message, "no build of") || !strings.Contains(res[0].Message, "arm64-v8a") {
 		t.Fatalf("%+v", res)
 	}
-	if a := rg.st.App(prime); a.FetchFailures != 0 {
+	if a := rg.fetchState(prime); a.FetchFailures != 0 {
 		t.Errorf("a CPU mismatch is not a download failure: %+v", a)
 	}
 	rg.now = rg.now.Add(6 * time.Hour)
