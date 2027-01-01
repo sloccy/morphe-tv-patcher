@@ -33,7 +33,7 @@ final class Waker {
         if (active) return true;
         Prefs p = new Prefs(c);
         if (!Puppet.connected) return false;
-        if (System.currentTimeMillis() - p.getLong("wake_failed_at", 0) < BACKOFF_MS) return false;
+        if (Clock.elapsed(p.getLong("wake_failed_at", 0), System.currentTimeMillis()) < BACKOFF_MS) return false;
         Calendar now = Calendar.getInstance();
         return PuppetRules.mayWake(p.getInt("wake_enabled", 0) == 1, p.getInt("wake_quiet", 1) == 1,
                 p.get("wake_from"), p.get("wake_to"), now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE));

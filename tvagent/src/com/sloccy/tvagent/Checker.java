@@ -11,9 +11,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStream;
-import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -22,12 +19,11 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * One check: ask the server what this TV should have, install what differs, report back, and keep
- * the outcome in the log. Successful installs do not send Telegram messages; a debug log is sent
- * only when someone asks for it.
+ * One check: ask the server what this TV should have, install what differs, and report back.
  *
- * Everything a person would need to diagnose a failure is written to {@link AgentLog}. Problems stay
- * in that log and on the Status screen; a debug log is sent only when someone asks for it.
+ * Everything a person would need to diagnose a failure is written to {@link AgentLog}. This app sends
+ * no messages by itself: it reports to the server, which decides what is worth one. A debug log is
+ * sent only when someone asks for it.
  */
 final class Checker {
     static final String SELF = "com.sloccy.tvagent";
@@ -166,7 +162,7 @@ final class Checker {
                 log.line("THE APP CRASHED BEFORE THIS CHECK:\n" + crash);
                 problems.add(new Problem("crash", "TV Patcher crashed earlier: " + Http.clip(crash.replace('\n', ' '), 300), true));
             }
-            // Once the accessibility service has been on, finding it off is worth one message: installs that need a button
+            // Once the accessibility service has been on, finding it off is a problem: installs that need a button
             // pressed would wait for someone. A TV where it was never switched on says nothing.
             if (Accesses.puppetEnabled(ctx)) prefs.putInt("puppet_was_on", 1);
             else if (prefs.getInt("puppet_was_on", 0) == 1 && Accesses.reenablePuppet(ctx)) {
@@ -220,7 +216,7 @@ final class Checker {
             oldHelper();
             wakeOk = false;
             Waker.finish(ctx, log, installed.size());
-            prefs.putLong("last_run_seq", runSeq);
+            if (only == null) prefs.putLong("last_run_seq", runSeq); // redoing one app does not answer Run now for the others
             prefs.put("items_json", items.toString());
             prefs.put("pending_json", pending.toString());
 
@@ -322,7 +318,7 @@ final class Checker {
     private String coolingDown(boolean bypass) {
         long now = System.currentTimeMillis();
         if (setId.isEmpty() || setId.equals(prefs.get("applying_set"))) return null; // the set already under way
-        long wait = prefs.cooldownMinutes() * 60_000L - (now - prefs.getLong("applying_set_at", 0));
+        long wait = prefs.cooldownMinutes() * 60_000L - Clock.elapsed(prefs.getLong("applying_set_at", 0), now);
         if (!bypass && wait > 0) {
             return "next update after " + new SimpleDateFormat("EEE HH:mm", Locale.US).format(new Date(now + wait));
         }
@@ -729,37 +725,22 @@ final class Checker {
     private File fetch(String url, String sha, long size, String name) throws Exception {
         File dir = ctx.getCacheDir();
         File f = new File(dir, sha + ".apk");
-        if (f.exists() && sha.equals(sha256(f))) {
+        if (f.exists() && sha.equals(Download.sha256(f))) {
             log.line("    already downloaded: " + f.getName());
             return f;
         }
-        File[] old = dir.listFiles((d, n) -> n.endsWith(".apk") && !n.equals(f.getName()));
+        File part = Download.part(f); // what an interrupted download left, to go on from
+        File[] old = dir.listFiles((d, n) -> (n.endsWith(".apk") || n.endsWith(".apk.part")) && !n.equals(f.getName()) && !n.equals(part.getName()));
         if (old != null) for (File o : old) //noinspection ResultOfMethodCallIgnored
             o.delete();
         long free = new android.os.StatFs(dir.getPath()).getAvailableBytes();
-        if (size > 0 && free < size * 2) {
-            throw new Exception("not enough free space for " + name + ": " + (free / (1024 * 1024)) + " MB free, " + (size * 2 / (1024 * 1024)) + " MB needed");
+        long need = size * 2 - Math.min(part.length(), size);
+        if (size > 0 && free < need) {
+            throw new Exception("not enough free space for " + name + ": " + (free / (1024 * 1024)) + " MB free, " + (need / (1024 * 1024)) + " MB needed");
         }
         step("Downloading " + name);
-        Http.download(log, url, prefs.token(), f);
-        String got = sha256(f);
-        if (!got.equals(sha)) {
-            //noinspection ResultOfMethodCallIgnored
-            f.delete();
-            throw new Exception("the download is corrupt or was changed on the way: sha256 is " + got + ", expected " + sha);
-        }
-        log.line("    checksum ok " + sha);
+        Download.fetch(log::line, url, prefs.token(), f, sha, 4, 3000);
         return f;
-    }
-
-    private static String sha256(File f) throws Exception {
-        MessageDigest d = MessageDigest.getInstance("SHA-256");
-        try (InputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) d.update(buf, 0, n);
-        }
-        return ContentId.hex(d.digest());
     }
 
     // ---- report ----
@@ -775,7 +756,7 @@ final class Checker {
                 // the installed package may carry another name (a clone), so look at what the server called it
                 String name = prefs.get("ip_" + ip);
                 Installed in = readInstalled(name.isEmpty() ? ip : name);
-                if (in != null && in.error.isEmpty()) {
+                if (in != null) { // one that is there but could not be read has no content_id: it is not gone
                     pk.put(new JSONObject().put("package", name.isEmpty() ? ip : name).put("version_name", in.versionName).put("content_id", in.contentId));
                 }
             }
@@ -787,7 +768,8 @@ final class Checker {
                     .put("abis", new JSONArray(android.os.Build.SUPPORTED_ABIS)).put("result", result).put("settings", settings)
                     .put("late_minutes", prefs.getInt("late_minutes", 0)).put("standby_bucket", DeviceFacts.standbyBucket(ctx))
                     .put("battery_exempt", DeviceFacts.batteryExempt(ctx)).put("wake", prefs.get("wake_result"))
-                    .put("packages", pk).put("items", slimItems()).put("pending", slimPending()).put("sent_log", sentLog);
+                    .put("packages", pk).put("items", slimItems()).put("pending", slimPending()).put("sent_log", sentLog)
+                    .put("self_update", prefs.get("self_problem"));
             Http.Reply r = Http.postJson(log, prefs.server() + "/agent/report", prefs.token(), body.toString());
             if (!r.ok()) log.line("the server did not take the report: " + r.code);
         } catch (Exception e) {
@@ -821,7 +803,10 @@ final class Checker {
         try {
             long have = DeviceFacts.ownVersionCode(ctx);
             long want = a.optLong("version_code");
-            if (want <= have) return;
+            if (want <= have) {
+                prefs.remove("self_problem");
+                return;
+            }
             log.line("a newer TV Patcher is offered: " + want + " (this is " + have + ")");
             step("Updating TV Patcher itself");
             File apk = fetch(prefs.server() + a.getString("url"), a.getString("sha256").toLowerCase(Locale.ROOT), a.optLong("size"), "TV Patcher");
@@ -831,12 +816,15 @@ final class Checker {
                 String why = "TV Patcher has a newer version and is waiting for Android's confirmation; it finishes by itself when it is opened or the TV is turned on.";
                 addPending(SELF, SELF, "TV Patcher", "confirm", why);
                 prefs.put("pending_json", pending.toString());
+                prefs.put("self_problem", why);
             } else if (!r.ok()) {
                 problems.add(new Problem("self", "Updating TV Patcher itself failed: " + r, true));
+                prefs.put("self_problem", Http.clip(r.toString(), 300));
             }
         } catch (Exception e) {
             log.error("updating TV Patcher itself", e);
             problems.add(new Problem("self", "Updating TV Patcher itself failed: " + e, true));
+            prefs.put("self_problem", Http.clip(e.toString(), 300)); // the report has gone out already: the next one says it
         }
     }
 

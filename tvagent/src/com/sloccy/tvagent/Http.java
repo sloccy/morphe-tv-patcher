@@ -1,8 +1,6 @@
 package com.sloccy.tvagent;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -90,52 +88,6 @@ final class Http {
 
     static Reply postJson(AgentLog log, String url, String token, String json) throws Exception {
         return request(log, "POST", url, token, json, "application/json");
-    }
-
-    /** Downloads url to dest, logging progress. Returns the number of bytes written. */
-    static long download(AgentLog log, String url, String token, File dest) throws Exception {
-        long t0 = System.currentTimeMillis();
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        try {
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(60000);
-            c.setUseCaches(false);
-            if (token != null && !token.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + token);
-            int code = c.getResponseCode();
-            if (code != 200) {
-                InputStream e = c.getErrorStream();
-                String b = e == null ? "" : readAll(e, 8192);
-                log.line("HTTP GET " + url + " -> " + code + "  body: " + clip(b, 1500));
-                throw new Exception("download refused: HTTP " + code + " " + clip(b, 200));
-            }
-            long total = c.getContentLengthLong();
-            log.line("HTTP GET " + url + " -> 200, " + total + " bytes to fetch");
-            long done = 0;
-            int lastPct = -1;
-            byte[] buf = new byte[64 * 1024];
-            try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(dest)) {
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    done += n;
-                    if (total > 0) {
-                        int pct = (int) (done * 10 / total) * 10;
-                        if (pct != lastPct) {
-                            lastPct = pct;
-                            log.line("  downloaded " + pct + "% (" + done + " of " + total + ")");
-                        }
-                    }
-                }
-            }
-            if (total > 0 && done != total) throw new Exception("download cut short: got " + done + " of " + total + " bytes");
-            log.line("  download finished: " + done + " bytes in " + (System.currentTimeMillis() - t0) + " ms");
-            return done;
-        } catch (Exception e) {
-            log.line("HTTP GET " + url + " FAILED after " + (System.currentTimeMillis() - t0) + " ms: " + e);
-            throw e;
-        } finally {
-            c.disconnect();
-        }
     }
 
     static String readAll(InputStream in, int max) throws Exception {

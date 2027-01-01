@@ -35,6 +35,6 @@ public final class CheckJob extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters p) {
-        return false;
+        return true; // Android cut it short (time limit, no network): again soon. A download goes on where it was.
     }
 }

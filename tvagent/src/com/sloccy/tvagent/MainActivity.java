@@ -1008,7 +1008,7 @@ public final class MainActivity extends Activity {
     // ---- logs ----
 
     private void showLogs() {
-        screen(Screen.LOGS, "Logs", "Every check writes a full log. A failed check sends its log to Telegram by itself.");
+        screen(Screen.LOGS, "Logs", "Every check writes a full log. It stays on the TV until you send it here, or someone asks for it on the server's page.");
         button("Send the debug log to Telegram", true, () -> new Thread(() -> {
             String err = Checker.sendLogNow(this);
             ui.post(() -> toast(err == null ? "Sent. Check Telegram." : "Not sent: " + err));

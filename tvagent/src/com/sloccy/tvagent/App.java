@@ -9,8 +9,8 @@ import java.io.StringWriter;
 import java.nio.file.Files;
 
 /**
- * Remembers an uncaught crash in a file, so the next check can say so on Telegram with the stack
- * trace: a process that dies cannot send anything itself.
+ * Remembers an uncaught crash in a file, so the next check can tell the server and keep the stack
+ * trace in the log: a process that dies cannot say anything itself.
  */
 public final class App extends Application {
     @Override
