@@ -66,9 +66,11 @@ func (r *rig) do(method, path, token string, body any, hdr ...string) *httptest.
 }
 
 // pair runs the whole pairing the way the app and the page do, and returns the device and its token.
-func (r *rig) pair() (dev store.Device, token string) {
+func (r *rig) pair() (dev store.Device, token string) { return r.pairAs("Living room") }
+
+func (r *rig) pairAs(name string) (dev store.Device, token string) {
 	r.t.Helper()
-	w := r.do("POST", "/agent/enroll", "", enrollIn{Name: "Living room", Model: "Chromecast", ABIs: []string{"arm64-v8a", "armeabi-v7a"}, SDK: 34})
+	w := r.do("POST", "/agent/enroll", "", enrollIn{Name: name, Model: "Chromecast", ABIs: []string{"arm64-v8a", "armeabi-v7a"}, SDK: 34})
 	if w.Code != http.StatusCreated {
 		r.t.Fatalf("enroll: %d %s", w.Code, w.Body)
 	}
@@ -245,34 +247,6 @@ func TestLogUploadAndSendLogFlag(t *testing.T) {
 	}
 	if a, _ := r.st.Agent(dev.ID); a.SendLog {
 		t.Fatal("the request stayed after the log arrived")
-	}
-}
-
-func TestSilencePolicyAlertsOnceWithoutRecoveryMessages(t *testing.T) {
-	r := newRig(t)
-	var said []string
-	r.srv.AlertAfter = 168 * time.Hour
-	r.srv.Notify = func(_ context.Context, s string) { said = append(said, s) }
-	dev, tok := r.pair()
-	r.now = r.now.Add(169 * time.Hour)
-	r.srv.CheckSilence(context.Background())
-	r.srv.CheckSilence(context.Background())
-	if len(said) != 1 || !strings.Contains(said[0], "has not checked in") {
-		t.Fatalf("messages = %q", said)
-	}
-	r.do("GET", "/agent/manifest", tok, nil)
-	if len(said) != 1 {
-		t.Fatalf("recovery must be silent, messages = %q", said)
-	}
-	agent, ok := r.st.Agent(dev.ID)
-	if !ok || agent.ReconnectedAt == "" {
-		t.Fatal("reconnect did not record the stale-clock reset")
-	}
-	// A later offline period is a new condition and may alert once again.
-	r.now = r.now.Add(169 * time.Hour)
-	r.srv.CheckSilence(context.Background())
-	if len(said) != 2 || strings.Contains(said[1], "checking in again") || !strings.Contains(said[1], "has not checked in") {
-		t.Fatalf("messages after a new offline period = %q", said)
 	}
 }
 

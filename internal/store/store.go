@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -258,6 +259,7 @@ type AppState struct {
 	LastFetchError string `json:"last_fetch_error,omitempty"`
 	LastFetchAlert int64  `json:"last_fetch_alert,omitempty"` // unix seconds
 	FirstFailure   int64  `json:"first_failure,omitempty"`    // unix seconds of the first failure in the current streak
+	FatalAlerted   bool   `json:"fatal_alerted,omitempty"`    // the alert that went out was about a wrong or tampered file
 	// Builds records which CPU builds a version of the app offers (ABI names, "*" = universal),
 	// learned from APKMirror's release page and nothing else. It lets the page refuse to give a
 	// device an app it cannot run without downloading anything. It was once saved as "builds",
@@ -314,12 +316,28 @@ type stateFile struct {
 	// PatchSeen is when each patch name was first and last seen: source id -> package ("*" for the
 	// patches that fit any app) -> patch name.
 	PatchSeen map[string]map[string]map[string]*patchSeen `json:"patch_seen,omitempty"`
+	// History is what each device installed, newest first.
+	History map[string][]InstallEvent `json:"history,omitempty"`
 }
+
+// InstallEvent is one finished install or update on a device.
+type InstallEvent struct {
+	At      string `json:"at"`
+	Package string `json:"package"`
+	Name    string `json:"name,omitempty"`
+	From    string `json:"from,omitempty"` // empty: it was not installed before
+	To      string `json:"to"`
+	Patches string `json:"patches,omitempty"`
+}
+
+const maxHistory = 30 // per device
 
 // Store is safe for concurrent use.
 type Store struct {
 	mu       sync.Mutex
 	dir      string
+	readonly bool     // nothing is written: another process owns the files
+	lockFile *os.File // held while this process owns the files
 	settings Settings
 	state    stateFile
 	// agents are the apps on the TVs that pull their updates; enrollments are TVs waiting for the
@@ -334,23 +352,40 @@ type Store struct {
 }
 
 // Open loads (or starts empty) the files in dir.
-func Open(dir string) (*Store, error) {
+func Open(dir string) (*Store, error) { return open(dir, false) }
+
+// OpenExclusive is Open for the one process that may change the files. It waits up to patience for
+// another to let go of them and then returns ErrInUse: each process keeps the state in memory and
+// writes all of it back, so two at once would undo each other's changes.
+func OpenExclusive(dir string, patience time.Duration) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}, kicks: map[string]int{}, kickCh: map[string]chan struct{}{}}
-	for name, v := range map[string]any{"settings.json": &s.settings, "state.json": &s.state,
-		"agents.json": &s.agents} {
-		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // our own data directory
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(b, v); err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
+	l := &Store{dir: dir}
+	if err := l.lock(patience); err != nil {
+		return nil, err
+	}
+	s, err := open(dir, false)
+	if err != nil {
+		_ = l.Close()
+		return nil, err
+	}
+	s.lockFile = l.lockFile
+	return s, nil
+}
+
+// OpenReadOnly is Open for a command that runs beside the server: changes stay in memory.
+func OpenReadOnly(dir string) (*Store, error) { return open(dir, true) }
+
+func open(dir string, readonly bool) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, err
+	}
+	s := &Store{dir: dir, readonly: readonly, enrollments: map[string]*Enrollment{}, preparing: map[string]Prep{}, kicks: map[string]int{}, kickCh: map[string]chan struct{}{}}
+	if err := errors.Join(loadFile(filepath.Join(dir, "settings.json"), &s.settings, readonly),
+		loadFile(filepath.Join(dir, "state.json"), &s.state, readonly),
+		loadFile(filepath.Join(dir, "agents.json"), &s.agents, readonly)); err != nil {
+		return nil, err
 	}
 	_ = os.Remove(filepath.Join(dir, "adb_ports.json")) // from when the server connected to the TVs itself
 	if s.state.Apps == nil {
@@ -368,19 +403,42 @@ func Open(dir string) (*Store, error) {
 	if s.agents.Desired == nil {
 		s.agents.Desired = map[string]*Desired{}
 	}
+	if err := s.adoptOrphans(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
+// adoptOrphans puts back the device of a TV that is paired but not in the settings: versions before this
+// one did not save a newly paired TV at once, and settings restored from a copy may be older than it.
+func (s *Store) adoptOrphans() error {
+	found := false
+	for _, id := range slices.Sorted(maps.Keys(s.agents.Agents)) {
+		if s.deviceIndex(id) < 0 {
+			slog.Warn("a paired TV was missing from the settings; it is back, without its choice of apps", "device", id)
+			s.settings.Devices = append(s.settings.Devices, Device{ID: id, Name: id, Apps: []AppChoice{}})
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return s.write("settings.json", s.settings)
+}
+
 func (s *Store) write(name string, v any) error {
+	if s.readonly {
+		return nil
+	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.dir, name+".tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := saveFile(filepath.Join(s.dir, name), b); err != nil {
+		slog.Error("could not save the state; it is lost if the server restarts now", "file", name, "err", err)
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(s.dir, name))
+	return nil
 }
 
 // ---- settings ----
@@ -535,6 +593,7 @@ func (s *Store) RemoveDevice(id string) error {
 		}
 	}
 	delete(s.state.Devices, id)
+	delete(s.state.History, id)
 	delete(s.agents.Agents, id)
 	for k := range s.agents.Desired {
 		if strings.HasPrefix(k, id+"/") {
@@ -1106,6 +1165,40 @@ func (s *Store) SetInstall(dev, pkg string, in Install) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.Installs[dev+"/"+pkg] = &in
+	return s.write("state.json", s.state)
+}
+
+// RecordInstall is SetInstall for something a TV has just installed: it also goes into the history.
+func (s *Store) RecordInstall(dev, pkg, name string, in Install) error {
+	old, _ := s.Install(dev, pkg)
+	if err := s.SetInstall(dev, pkg, in); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.History == nil {
+		s.state.History = map[string][]InstallEvent{}
+	}
+	h := append([]InstallEvent{{At: in.InstalledAt, Package: pkg, Name: name, From: old.APKVersion, To: in.APKVersion, Patches: in.PatchesVersion}}, s.state.History[dev]...)
+	s.state.History[dev] = h[:min(len(h), maxHistory)]
+	return s.write("state.json", s.state)
+}
+
+// History is what a device installed, newest first.
+func (s *Store) History(dev string) []InstallEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.state.History[dev])
+}
+
+// RemoveInstall forgets an install: the TV says the app is not there any more.
+func (s *Store) RemoveInstall(dev, pkg string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.state.Installs[dev+"/"+pkg]; !ok {
+		return nil
+	}
+	delete(s.state.Installs, dev+"/"+pkg)
 	return s.write("state.json", s.state)
 }
 

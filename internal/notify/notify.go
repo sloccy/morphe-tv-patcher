@@ -3,8 +3,11 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -42,8 +45,24 @@ func (t *Telegram) Test(ctx context.Context) error {
 	return t.deliver(ctx, "This is a test message from the TV Patcher page.")
 }
 
+// statusError is an answer from Telegram that is not a success.
+type statusError struct {
+	Code       int
+	Why        string
+	RetryAfter time.Duration
+}
+
+func (e *statusError) Error() string {
+	if e.Why == "" {
+		return fmt.Sprintf("Telegram answered HTTP %d", e.Code)
+	}
+	return fmt.Sprintf("Telegram answered HTTP %d: %s", e.Code, e.Why)
+}
+
 // deliver posts one message. Its errors never contain the bot token.
-func (t *Telegram) deliver(ctx context.Context, text string) error {
+func (t *Telegram) deliver(ctx context.Context, text string) error { return t.post(ctx, text, "HTML") }
+
+func (t *Telegram) post(ctx context.Context, text, mode string) error {
 	api := t.API
 	if api == "" {
 		api = "https://api.telegram.org"
@@ -52,10 +71,10 @@ func (t *Telegram) deliver(ctx context.Context, text string) error {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
 	}
-	if len(text) > 4000 {
-		text = text[:4000]
+	form := url.Values{"chat_id": {t.Chat}, "text": {clip(text, maxText)}}
+	if mode != "" {
+		form.Set("parse_mode", mode)
 	}
-	form := url.Values{"chat_id": {t.Chat}, "text": {text}, "parse_mode": {"HTML"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/bot%s/sendMessage", api, t.Token),
 		strings.NewReader(form.Encode()))
 	if err != nil {
@@ -66,11 +85,51 @@ func (t *Telegram) deliver(ctx context.Context, text string) error {
 	if err != nil {
 		return errors.New(redact(err.Error(), t.Token))
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Telegram answered HTTP %d", resp.StatusCode)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusOK {
+		return nil
 	}
-	return nil
+	var said struct {
+		Description string `json:"description"`
+		Parameters  struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&said) // no reason given is fine
+	return &statusError{Code: resp.StatusCode, Why: redact(clip(said.Description, 200), t.Token),
+		RetryAfter: time.Duration(min(max(said.Parameters.RetryAfter, 0), 86400)) * time.Second}
+}
+
+// maxText is the most of one message that is sent; Telegram refuses more than 4096 characters.
+const maxText = 4000
+
+// clip cuts a message that is too long, between lines so that a tag, an entity or a character is
+// never cut in half (Telegram refuses the whole message then).
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := strings.ToValidUTF8(s[:n], "")
+	if i := strings.LastIndexByte(cut, '\n'); i > 0 {
+		cut = cut[:i]
+	}
+	return cut + "\n…"
+}
+
+// Text builds a message: a bold title and one line for each thing to say. Everything is escaped, so
+// a TV called "Kids <3" cannot make Telegram refuse it.
+func Text(title string, lines ...string) string {
+	var out strings.Builder
+	out.WriteString("<b>" + html.EscapeString(title) + "</b>")
+	for _, l := range lines {
+		out.WriteString("\n" + html.EscapeString(l))
+	}
+	return out.String()
+}
+
+// plain undoes the formatting of Text.
+func plain(s string) string {
+	return html.UnescapeString(strings.NewReplacer("<b>", "", "</b>", "").Replace(s))
 }
 
 func redact(s, secret string) string { return strings.ReplaceAll(s, secret, "***") }

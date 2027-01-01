@@ -1,47 +1,49 @@
 package runner
 
 import (
-	"html"
 	"strings"
+
+	"github.com/sloccy/morphe-tv-patcher/internal/notify"
 )
 
-// telegramText is the Telegram message for a run: one short line per problem. Successful APK
-// installations are deliberately absent; the TV app keeps those in its log and on its page.
+// telegramText is the Telegram message for a run: one short line per problem that is news. Problems
+// that were reported before, or have not lasted long enough to be worth a message, are on the page,
+// and so is everything that went well.
 func telegramText(results []Result) string {
-	worth := false
 	var problems []string
 	seen := map[string]bool{}
 	for _, x := range results {
-		if x.OK {
-			continue // a successful install is never a Telegram notification
+		if x.OK || !x.Alert {
+			continue
 		}
-		worth = worth || x.Alert
 		line := x.Short
 		if line == "" {
 			line = brief(x.Message)
 		}
-		if line = html.EscapeString(line); line != "" && !seen[line] {
+		if line != "" && !seen[line] {
 			seen[line] = true
-			problems = append(problems, line)
+			problems = append(problems, "• "+line)
 		}
 	}
-	if !worth || len(problems) == 0 {
+	if len(problems) == 0 {
 		return ""
 	}
-	return "<b>Problems</b>\n" + strings.Join(problems, "\n")
+	return notify.Text("⚠️ TV Patcher needs a look", problems...)
 }
 
 // brief is the first sentence of s, cut to a length that fits on one line of a chat.
 func brief(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.Index(s, ". "); i >= 0 {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	if i := strings.Index(s, ". "); i > 0 {
 		s = s[:i]
 	}
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if r := []rune(s); len(r) > 120 {
-		s = string(r[:119]) + "…"
+	return clip(s, 120)
+}
+
+// clip cuts s to at most n characters.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
 	}
 	return s
 }

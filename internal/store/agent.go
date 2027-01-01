@@ -32,13 +32,59 @@ type Agent struct {
 	RunSeq int `json:"run_seq,omitempty"`
 	// SendLog asks the agent to send its debug log to Telegram (and upload it) at its next check.
 	SendLog bool `json:"send_log,omitempty"`
-	// SilentAlerted is set once the "has not checked in" message went out, and cleared by the next
-	// check-in (which says it is back), so one outage is one message.
+	// SilentAlerted is set once the "has not checked in" message went out, and cleared without a word
+	// by the next check-in, so one outage is one message.
 	SilentAlerted bool `json:"silent_alerted,omitempty"`
 	// ReconnectedAt marks a check-in after a long gap. The runner uses it once to restart stale-update
 	// clocks, then clears it; see ReconnectGap.
-	ReconnectedAt string       `json:"reconnected_at,omitempty"`
-	Report        *AgentReport `json:"report,omitempty"`
+	ReconnectedAt string `json:"reconnected_at,omitempty"`
+	// BackAt is the same moment, kept for the page.
+	BackAt string       `json:"back_at,omitempty"`
+	Report *AgentReport `json:"report,omitempty"`
+	// Troubles are the problems the TV keeps reporting, by package (SelfPackage for the app itself).
+	Troubles map[string]Trouble `json:"troubles,omitempty"`
+}
+
+// SelfPackage is TV Patcher's own package name on the TV.
+const SelfPackage = "com.sloccy.tvagent"
+
+// Kinds of Trouble that only need a person at the TV; every other kind is a failure.
+const (
+	TroublePending = "pending"
+	TroubleOldApp  = "old-app"
+)
+
+// Trouble is a problem a TV has reported at every check since it began.
+type Trouble struct {
+	Kind    string `json:"kind"`    // what sort of problem: the same kind is the same problem
+	Since   string `json:"since"`   // the first report of this kind in a row
+	Count   int    `json:"count"`   // reports of this kind in a row
+	Message string `json:"message"` // the TV's own words, the last time
+	// Alerted lists the kinds a message went out for. It is kept until the app is in order again, so a
+	// problem that comes and goes between two kinds is two messages at most.
+	Alerted []string `json:"alerted,omitempty"`
+}
+
+// AwayAfter is how long a TV may go without a check-in before it counts as having been away, rather
+// than merely late: a day, or a few of its own intervals when those are longer.
+func (a Agent) AwayAfter() time.Duration {
+	every := time.Duration(0)
+	if a.Report != nil {
+		if m, ok := a.Report.Settings["interval_minutes"].(float64); ok && m > 0 && m < 1e6 {
+			every = time.Duration(m) * time.Minute
+		}
+	}
+	return max(ReconnectGap, 3*every)
+}
+
+// LastContact is the last check-in, or the pairing before the first one.
+func (a Agent) LastContact() (time.Time, bool) {
+	s := a.LastSeen
+	if s == "" {
+		s = a.EnrolledAt
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	return t, err == nil
 }
 
 // AgentReport is what the agent said about itself the last time it checked in.
@@ -123,6 +169,10 @@ type Enrollment struct {
 type agentFile struct {
 	Agents  map[string]*Agent   `json:"agents"`
 	Desired map[string]*Desired `json:"desired"` // "<device id>/<package>"
+	// Alive is when this server last noted that it was running, and WatchFrom when it was last back
+	// after being away itself. No TV can check in with a server that is off.
+	Alive     string `json:"alive,omitempty"`
+	WatchFrom string `json:"watch_from,omitempty"`
 }
 
 // ReconnectGap is how long a TV can be away before its stale-update wait starts over on return.
@@ -167,7 +217,31 @@ func cloneAgent(a *Agent) Agent {
 		r.Settings = maps.Clone(a.Report.Settings)
 		out.Report = &r
 	}
+	out.Troubles = maps.Clone(a.Troubles)
+	for k, t := range out.Troubles {
+		t.Alerted = slices.Clone(t.Alerted)
+		out.Troubles[k] = t
+	}
 	return out
+}
+
+// Watching notes that the server is running and returns since when it has been, apart from
+// interruptions shorter than gap. A TV's silence only counts from there. It is called every few minutes.
+func (s *Store) Watching(now time.Time, gap time.Duration) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	alive, err := time.Parse(time.RFC3339, s.agents.Alive)
+	from, _ := time.Parse(time.RFC3339, s.agents.WatchFrom) // zero when it was never away
+	away := err == nil && now.Sub(alive) >= gap
+	if away || from.After(now) { // the second: the clock was wrong then, or is now
+		from = now
+		s.agents.WatchFrom = now.Format(time.RFC3339)
+	}
+	if away || err != nil || alive.After(now) || now.Sub(alive) >= min(time.Hour, gap/4) {
+		s.agents.Alive = now.Format(time.RFC3339)
+		_ = s.writeAgents()
+	}
+	return from
 }
 
 // HasAgent says whether a device is served by an agent.
@@ -624,15 +698,17 @@ func (s *Store) ApproveEnrollment(id, code, deviceID, newName string, now time.T
 			return Device{}, err
 		}
 		dev = d
-		if e.Remote { // nothing else saves the new device when the TV sent no CPU list
-			if err := s.write("settings.json", s.settings); err != nil {
-				return Device{}, err
-			}
+		// at once: a restart before the next change to the settings would otherwise leave the TV with a
+		// valid token and no device, so it got nothing and nobody was told
+		if err := s.write("settings.json", s.settings); err != nil {
+			s.settings.Devices = s.settings.Devices[:len(s.settings.Devices)-1]
+			return Device{}, err
 		}
 	}
 	token := randomHex(32)
 	prev := s.agents.Agents[dev.ID]
-	a := &Agent{DeviceID: dev.ID, TokenHash: hashToken(token), EnrolledAt: now.Format(time.RFC3339)}
+	// pairing is a fresh start: what waited for the TV before it does not count against it
+	a := &Agent{DeviceID: dev.ID, TokenHash: hashToken(token), EnrolledAt: now.Format(time.RFC3339), ReconnectedAt: now.Format(time.RFC3339)}
 	if prev != nil { // pairing again keeps the run counter, so the agent's last seen number stays valid
 		a.RunSeq = prev.RunSeq
 	}

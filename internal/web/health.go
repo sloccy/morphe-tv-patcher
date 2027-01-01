@@ -1,0 +1,151 @@
+package web
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sloccy/morphe-tv-patcher/internal/patches"
+	"github.com/sloccy/morphe-tv-patcher/internal/store"
+)
+
+// health is the one answer to "is this TV all right?". It is worked out here and not in the page, from
+// the same records the Telegram alerts use, so the two cannot disagree.
+type health struct {
+	State string `json:"state"` // unpaired | new | offline | failed | waiting | overdue | retrying | updating | healthy
+	// Level is how much it matters: bad (somebody has to do something), warn (worth a look), busy, ok.
+	Level string `json:"level"`
+	Title string `json:"title"`
+	// Reasons say what is wrong, app by app, in words.
+	Reasons []string `json:"reasons,omitempty"`
+	// Back is when a TV that had been away checked in again, for a day after it did.
+	Back string `json:"back,omitempty"`
+}
+
+// defaultOffline is when a silent TV is called offline if the alert for it is switched off.
+const defaultOffline = 7 * 24 * time.Hour
+
+// seriousAfter is how many reports in a row make a failure more than a hiccup, as for the alerts.
+const seriousAfter = 3
+
+// lateAfter is how long a healthy TV may take between checks. Android delays them when it sleeps.
+func lateAfter(a store.Agent, interval time.Duration) time.Duration {
+	if a.Report != nil {
+		if m, ok := a.Report.Settings["interval_minutes"].(float64); ok && m > 0 && m < 1e6 {
+			interval = time.Duration(m) * time.Minute
+		}
+	}
+	return max(3*interval, 3*time.Hour)
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map[string]store.Desired) health {
+	if !paired {
+		return health{State: "unpaired", Level: "warn", Title: "TV Patcher is not on this TV yet"}
+	}
+	now := s.now()
+	var h health
+	if t, err := time.Parse(time.RFC3339, a.BackAt); err == nil && now.Sub(t) < 24*time.Hour {
+		h.Back = a.BackAt
+	}
+	set := func(state, level, title string) health {
+		h.State, h.Level, h.Title = state, level, title
+		return h
+	}
+	name := func(pkg string) string {
+		if pkg == store.SelfPackage {
+			return "TV Patcher"
+		}
+		if d, ok := wanted[pkg]; ok && d.Name != "" {
+			return d.Name
+		}
+		return patches.PrettyName(pkg)
+	}
+
+	serious := false // has failed often enough to call it failed
+	failing, pending := 0, 0
+	keys := make([]string, 0, len(a.Troubles))
+	for pkg := range a.Troubles {
+		keys = append(keys, pkg)
+	}
+	slices.Sort(keys)
+	for _, pkg := range keys {
+		t := a.Troubles[pkg]
+		if t.Kind == store.TroublePending || t.Kind == store.TroubleOldApp {
+			pending++
+		} else {
+			failing++
+			serious = serious || t.Count >= seriousAfter
+		}
+		h.Reasons = append(h.Reasons, name(pkg)+": "+strings.TrimPrefix(t.Message, name(pkg)+": "))
+	}
+	for _, e := range row.Effective {
+		if st := s.Store.App(e.Package); st.FetchFailures > 0 {
+			failing++
+			serious = serious || st.LastFetchAlert != 0 || st.FetchFailures >= seriousAfter
+			h.Reasons = append(h.Reasons, name(e.Package)+": the server cannot get the file: "+st.LastFetchError)
+		}
+	}
+	// What the last run said about this TV that is not in those records: a patch that failed, no build
+	// for its CPU, no CPU known yet.
+	for _, res := range row.Last {
+		if !res.OK && (res.Package == "" || s.Store.App(res.Package).FetchFailures == 0) {
+			failing, serious = failing+1, true
+			h.Reasons = append(h.Reasons, res.Message)
+		}
+	}
+
+	offline := s.AlertAfter
+	if offline <= 0 {
+		offline = defaultOffline
+	}
+	last, known := a.LastContact()
+	gone := now.Sub(last)
+	waiting := 0 // updates the TV has still to take
+	for pkg, w := range wanted {
+		if in, ok := row.Installs[pkg]; !ok || in.ContentID != w.ContentID {
+			waiting++
+		}
+	}
+	switch {
+	case a.SilentAlerted || (known && gone >= offline):
+		return set("offline", "bad", "Offline: no check-in for "+span(gone))
+	case serious:
+		return set("failed", "bad", plural(failing, "problem")+" to look at")
+	case pending > 0:
+		return set("waiting", "warn", plural(pending, "thing")+" to confirm on the TV")
+	case a.LastSeen == "":
+		return set("new", "warn", "Paired, but it has not checked in yet")
+	case gone >= lateAfter(a, s.Interval):
+		return set("overdue", "warn", "No check-in for "+span(gone)+"; it may be switched off")
+	case failing > 0:
+		return set("retrying", "warn", plural(failing, "problem")+", trying again by itself")
+	case row.Preparing != nil:
+		return set("updating", "busy", "The server is building its apps")
+	case waiting > 0:
+		return set("updating", "busy", plural(waiting, "update")+" for the TV to install")
+	}
+	return set("healthy", "ok", "Everything is up to date")
+}
+
+func plural(n int, one string) string {
+	if n != 1 {
+		one += "s"
+	}
+	return fmt.Sprintf("%d %s", n, one)
+}
+
+// span is a duration in the words a person would use.
+func span(d time.Duration) string {
+	if h := int(d.Hours()); h < 48 {
+		return plural(max(h, 1), "hour")
+	}
+	return plural(int(d.Hours()/24), "day")
+}

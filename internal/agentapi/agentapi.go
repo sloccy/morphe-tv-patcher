@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,19 +147,15 @@ func (s *Server) authed(h func(http.ResponseWriter, *http.Request, store.Agent))
 // seen records a check-in and silently clears an outstanding silence alert.
 func (s *Server) seen(a store.Agent) store.Agent {
 	now := s.now()
-	last, err := time.Parse(time.RFC3339, firstNonEmpty(a.LastSeen, a.EnrolledAt))
-	reconnect := a.SilentAlerted || (err == nil && now.Sub(last) >= store.ReconnectGap)
-	stamp := now.Format(time.RFC3339)
 	_ = s.Store.UpdateAgent(a.DeviceID, func(x *store.Agent) {
-		x.LastSeen, x.SilentAlerted = stamp, false
-		if reconnect && x.ReconnectedAt == "" {
-			x.ReconnectedAt = stamp
+		last, known := x.LastContact()
+		if x.SilentAlerted || (known && now.Sub(last) >= x.AwayAfter()) {
+			x.ReconnectedAt = now.Format(time.RFC3339)
+			x.BackAt = x.ReconnectedAt
 		}
+		x.LastSeen, x.SilentAlerted = now.Format(time.RFC3339), false
+		a.LastSeen, a.SilentAlerted, a.ReconnectedAt = x.LastSeen, x.SilentAlerted, x.ReconnectedAt
 	})
-	a.LastSeen, a.SilentAlerted = stamp, false
-	if reconnect && a.ReconnectedAt == "" {
-		a.ReconnectedAt = stamp
-	}
 	return a
 }
 
@@ -467,6 +464,12 @@ func (s *Server) apkFile(w http.ResponseWriter, r *http.Request, a store.Agent) 
 
 // ---- report ----
 
+type reportedApp struct {
+	Package     string `json:"package"`
+	VersionName string `json:"version_name"`
+	ContentID   string `json:"content_id"`
+}
+
 // ReportIn is what the agent says after each check.
 type ReportIn struct {
 	AgentVersion int            `json:"agent_version"`
@@ -477,11 +480,9 @@ type ReportIn struct {
 	ABIs         []string       `json:"abis"`
 	Result       string         `json:"result"`
 	Settings     map[string]any `json:"settings"`
-	Packages     []struct {
-		Package     string `json:"package"`
-		VersionName string `json:"version_name"`
-		ContentID   string `json:"content_id"`
-	} `json:"packages"`
+	// Packages are the wanted apps that are installed. ContentID is empty when the app is there but
+	// could not be read.
+	Packages      []reportedApp        `json:"packages"`
 	Items         []store.AgentItem    `json:"items"`
 	Pending       []store.AgentPending `json:"pending"`
 	LateMinutes   int                  `json:"late_minutes"`
@@ -490,6 +491,8 @@ type ReportIn struct {
 	Wake          string               `json:"wake"`
 	// SentLog says the TV has sent its debug log, so the request for one is done.
 	SentLog bool `json:"sent_log"`
+	// SelfUpdate says why the app could not update itself, the last time it tried. Empty: no trouble.
+	SelfUpdate string `json:"self_update"`
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, a store.Agent) {
@@ -498,25 +501,8 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, a store.Agent) {
 		return
 	}
 	now := s.now().Format(time.RFC3339)
-	installed := map[string]string{} // package -> content id the TV reported
-	for _, p := range in.Packages {
-		installed[p.Package] = p.ContentID
-	}
-	// A wanted build the TV now has becomes an install record, so the page and the planner see it.
-	for pkg, d := range s.Store.Desired(a.DeviceID) {
-		ip := d.InstalledPackage
-		if ip == "" {
-			ip = pkg
-		}
-		if got, ok := installed[ip]; ok && got != "" && got == d.ContentID {
-			cur, had := s.Store.Install(a.DeviceID, pkg)
-			if had && cur.ContentID == d.ContentID && cur.APKVersion == d.APKVersion && cur.PatchesVersion == d.PatchesVersion {
-				continue
-			}
-			_ = s.Store.SetInstall(a.DeviceID, pkg, store.Install{APKVersion: d.APKVersion, PatchesVersion: d.PatchesVersion,
-				PatchSource: d.PatchSource, InstalledPackage: d.InstalledPackage, Source: d.Source, InstalledAt: now, ContentID: d.ContentID})
-		}
-	}
+	desired := s.Store.Desired(a.DeviceID)
+	s.reconcile(a.DeviceID, desired, &in, now)
 	if len(in.ABIs) > 0 {
 		_ = s.Store.UpdateDeviceInfo(a.DeviceID, func(i *store.DeviceInfo) {
 			i.ABIs, i.SDK, i.SeenAt = in.ABIs, in.SDK, now
@@ -531,7 +517,61 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, a store.Agent) {
 			Settings: in.Settings, Model: truncate(in.Model, 80), Android: truncate(in.Android, 40), LogAt: logAt(x.Report),
 			Wake: truncate(in.Wake, 300), LateMinutes: in.LateMinutes, StandbyBucket: in.StandbyBucket, BatteryExempt: in.BatteryExempt}
 	})
+	s.noteTroubles(r.Context(), a.DeviceID, desired, &in)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// reportsUnreadable is the first app version that also names the installed apps it could not read.
+// Before it, a missing app may just be an unreadable one.
+const reportsUnreadable = 29
+
+// reconcile makes the install records say what the TV says it has. A wanted build the TV now has
+// becomes an install; an app that somebody removed or replaced on the TV stops being recorded as the
+// one this server put there, or the page would call it up to date while the TV has nothing.
+func (s *Server) reconcile(deviceID string, desired map[string]store.Desired, in *ReportIn, now string) {
+	has := map[string]reportedApp{}
+	for _, p := range in.Packages {
+		has[p.Package] = p
+	}
+	state := map[string]string{}
+	for _, it := range in.Items {
+		state[it.Package] = it.State
+	}
+	for pkg, d := range desired {
+		ip := d.InstalledPackage
+		if ip == "" {
+			ip = pkg
+		}
+		got, there := has[ip]
+		cur, had := s.Store.Install(deviceID, pkg)
+		switch {
+		case there && got.ContentID != "" && got.ContentID == d.ContentID:
+			if had && cur.ContentID == d.ContentID && cur.APKVersion == d.APKVersion && cur.PatchesVersion == d.PatchesVersion {
+				continue
+			}
+			rec := store.Install{APKVersion: d.APKVersion, PatchesVersion: d.PatchesVersion, PatchSource: d.PatchSource,
+				InstalledPackage: d.InstalledPackage, Source: d.Source, InstalledAt: now, ContentID: d.ContentID}
+			if had && cur.ContentID == d.ContentID { // the same app under a newer label: nothing was installed
+				rec.InstalledAt = cur.InstalledAt
+				_ = s.Store.SetInstall(deviceID, pkg, rec)
+				continue
+			}
+			_ = s.Store.RecordInstall(deviceID, pkg, d.Name, rec)
+			slog.Info("installed on a TV", "device", deviceID, "package", pkg, "version", d.APKVersion, "patches", d.PatchesVersion)
+		case there && got.ContentID != "" && had && got.ContentID != cur.ContentID:
+			if cur.ContentID != "" { // not what we installed (a record without an identity only lacks it)
+				cur.PatchesVersion = ""
+				if got.VersionName != "" && !strings.HasPrefix(cur.APKVersion, got.VersionName) {
+					cur.APKVersion = got.VersionName
+				}
+			}
+			cur.ContentID = got.ContentID
+			_ = s.Store.SetInstall(deviceID, pkg, cur)
+		case !there && had && in.AgentVersion >= reportsUnreadable && slices.Contains([]string{"failed", "pending", "deferred"}, state[pkg]):
+			slog.Info("an app is no longer on a TV", "device", deviceID, "package", pkg)
+			_ = s.Store.RemoveInstall(deviceID, pkg)
+		}
+	}
 }
 
 func logAt(r *store.AgentReport) string {
@@ -543,7 +583,7 @@ func logAt(r *store.AgentReport) string {
 
 func truncate(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return strings.ToValidUTF8(s[:n], "")
 	}
 	return s
 }
@@ -561,35 +601,4 @@ func (s *Server) uploadLog(w http.ResponseWriter, r *http.Request, a store.Agent
 	}
 	_ = s.Store.UpdateAgent(a.DeviceID, func(x *store.Agent) { x.SendLog = false })
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-// ---- silence ----
-
-// CheckSilence sends one message for each enrolled TV that has not checked in for AlertAfter.
-func (s *Server) CheckSilence(ctx context.Context) {
-	if s.AlertAfter <= 0 || s.Notify == nil {
-		return
-	}
-	for _, d := range s.Store.Settings().Devices {
-		a, ok := s.Store.Agent(d.ID)
-		if !ok || a.SilentAlerted {
-			continue
-		}
-		last, err := time.Parse(time.RFC3339, firstNonEmpty(a.LastSeen, a.EnrolledAt))
-		if err != nil || s.now().Sub(last) < s.AlertAfter {
-			continue
-		}
-		_ = s.Store.UpdateAgent(d.ID, func(x *store.Agent) { x.SilentAlerted = true })
-		s.Notify(ctx, fmt.Sprintf("TV Patcher: %s has not checked in for %s. If it is on, open TV Patcher on it and press Check now; the log there says why.",
-			d.Name, s.now().Sub(last).Round(time.Hour)))
-	}
-}
-
-func firstNonEmpty(a ...string) string {
-	for _, s := range a {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
 }

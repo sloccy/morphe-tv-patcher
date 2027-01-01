@@ -337,7 +337,7 @@ func TestOneMessagePerAppNotPerDevice(t *testing.T) {
 	rg.device(t, "B", "10.0.0.2", prime)
 	rg.fetchErr = &sources.FetchError{Attempts: []string{"x"}, Fatal: true}
 	rg.r.Run(context.Background(), Options{})
-	if strings.Count(rg.notes[0], "cannot download") != 1 {
+	if strings.Count(rg.notes[0], "was refused") != 1 {
 		t.Errorf("%q", rg.notes[0])
 	}
 }
@@ -386,7 +386,9 @@ func TestOnlyTheRequestedDeviceAndApp(t *testing.T) {
 func TestPatchFailureAlerts(t *testing.T) {
 	rg := newRig(t)
 	rg.device(t, "TV", "10.0.0.6", prime)
-	rg.r.Deps.Patch = func(context.Context, morphe.Options) error { return errors.New("patches failed: X") }
+	rg.r.Deps.Patch = func(context.Context, morphe.Options) error {
+		return &morphe.PatchError{Failed: []string{"X"}, Detail: "X"}
+	}
 	res := rg.r.Run(context.Background(), Options{})
 	if res[0].OK || !res[0].Alert || !strings.Contains(res[0].Message, "patching") {
 		t.Errorf("%+v", res)

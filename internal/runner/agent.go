@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,18 +24,22 @@ import (
 func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, detail, id string,
 	ov store.Override, p *patched, cur store.Install) Result {
 	res := Result{Device: c.dev.Name, Package: pkg, Name: name}
+	failKey := "deliver:" + c.dev.ID + "/" + pkg
+	failed := func(err error) Result {
+		res.Message = fmt.Sprintf("%s on %s: %v", name, c.dev.Name, err)
+		res.Short = fmt.Sprintf("%s on %s: the patched file cannot be used (%v)", name, c.dev.Name, err)
+		res.Alert = r.noteFailure(failKey, err, false)
+		return res
+	}
 	if id == "" {
 		// the app compares what it has with this identity; without one it could never tell
-		res.Message = fmt.Sprintf("%s on %s: cannot identify the patched file, so the TV cannot tell whether it has it", name, c.dev.Name)
-		res.Alert = true
-		return res
+		return failed(errors.New("cannot identify the patched file, so the TV cannot tell whether it has it"))
 	}
 	sha, size, err := fileSHA(p.path)
 	if err != nil {
-		res.Message = fmt.Sprintf("%s on %s: cannot read the patched file: %v", name, c.dev.Name, err)
-		res.Alert = true
-		return res
+		return failed(fmt.Errorf("cannot read the patched file: %w", err))
 	}
+	r.noteRecovered(failKey)
 	var vname string
 	var vcode uint32
 	if m, err := apk.ReadManifest(p.path); err == nil { // unreadable: the TV falls back to comparing the label
@@ -87,6 +92,27 @@ func (r *Runner) forgetUnwanted(deviceID string, apps []store.AppChoice) {
 	}
 }
 
+// fileSum is a remembered checksum: id is the fileID it was worked out for.
+type fileSum struct{ id, sha string }
+
+// intact says whether the file published for a TV is still the one it was told about. It can be gone
+// (the work folder was emptied) or be another one (a forced or dry run built over it and was then
+// interrupted). Reading it is only needed again when the file changes.
+func (r *Runner) intact(w store.Desired) bool {
+	id := fileID(w.File)
+	s, ok := r.sums[w.File]
+	if !ok || s.id != id {
+		sha, _, err := fileSHA(w.File)
+		if err != nil {
+			slog.Warn("a published file cannot be read, so it is built again", "file", w.File, "err", err)
+			return false
+		}
+		s = fileSum{id, sha}
+		r.sums[w.File] = s
+	}
+	return s.sha == w.SHA256
+}
+
 func fileSHA(path string) (sha string, size int64, err error) {
 	f, err := os.Open(path) //nolint:gosec // our own patched output
 	if err != nil {
@@ -109,10 +135,12 @@ func (r *Runner) commit(c *conn) []Result {
 	if len(staged) == 0 {
 		return nil
 	}
+	failKey := "publish:" + c.dev.ID
 	if err := r.Store.SetDesiredBatch(c.dev.ID, staged); err != nil {
-		return []Result{{Device: c.dev.Name, OK: false, Alert: true, Short: c.dev.Name + ": could not publish its apps",
+		return []Result{{Device: c.dev.Name, OK: false, Alert: r.noteFailure(failKey, err, false), Short: c.dev.Name + ": could not publish its apps",
 			Message: fmt.Sprintf("%s: the apps are built but could not be recorded for the TV: %v", c.dev.Name, err)}}
 	}
+	r.noteRecovered(failKey)
 	for pkg, d := range staged {
 		r.dropOld(pkg, d.APKVersion)
 	}
@@ -122,7 +150,10 @@ func (r *Runner) commit(c *conn) []Result {
 
 // notePrepared counts one more app finished for an agent TV, and publishes the TV's set when it
 // was the last. out is where a failure to publish is reported.
-func (r *Runner) notePrepared(ctx context.Context, c *conn, remaining map[string]int, out *[]Result) {
+//
+// Run now is passed on here and not when the run starts: a TV that checks in while its apps are still
+// being built would use it up on the old set, and then leave the new one until its cooldown is over.
+func (r *Runner) notePrepared(ctx context.Context, o Options, c *conn, remaining map[string]int, out *[]Result) {
 	id := c.dev.ID
 	remaining[id]--
 	if p, ok := r.Store.Preparing(id); ok {
@@ -134,6 +165,10 @@ func (r *Runner) notePrepared(ctx context.Context, c *conn, remaining map[string
 	}
 	if ctx.Err() == nil { // a cancelled run publishes nothing; the next one reuses what was built
 		*out = append(*out, r.commit(c)...)
+		if o.Manual || o.Force {
+			r.Store.BumpRunSeq(id) // the app installs without waiting for the TV to be idle
+			r.Store.Kick(id)       // and looks again even when there is nothing new to install
+		}
 	}
 	r.Store.ClearPreparing(id)
 }

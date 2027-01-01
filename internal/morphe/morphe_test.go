@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExcerptKeepsBothEnds(t *testing.T) {
@@ -83,6 +84,8 @@ func TestPatchAdoptsKeystore(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "morphe.keystore"), []byte("KEY"), 0o600)
 	o := Options{Jar: filepath.Join(dir, "m.jar"), MPP: "p", Input: "in", Out: filepath.Join(dir, "o.apk"),
 		Keystore: filepath.Join(dir, "state", "morphe.keystore")}
+	old := runJava
+	defer func() { runJava = old }()
 	runJava = func(ctx context.Context, args ...string) ([]byte, error) {
 		_ = os.WriteFile(o.Out, []byte("apk"), 0o600)
 		_ = os.WriteFile(o.ResultFile(), []byte(`{"success":true,"failedPatches":[]}`), 0o600)
@@ -128,5 +131,22 @@ func TestAFailedPatchIsNamedWhenMorpheExitsWithAnError(t *testing.T) {
 	runJava = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("exit status 137") }
 	if _, ok := errors.AsType[*PatchError](Patch(context.Background(), o)); ok {
 		t.Fatal("an old result file was taken for this run's")
+	}
+}
+
+// A Java process that hangs, with a child that keeps its output open, must not hold up the server.
+func TestAHungPatcherIsStopped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "java"), []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0o700); err != nil { //nolint:gosec // a fake program for the test
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	limit, wait := patchTimeout, killWait
+	patchTimeout, killWait = 100*time.Millisecond, 100*time.Millisecond
+	defer func() { patchTimeout, killWait = limit, wait }()
+	start := time.Now()
+	err := Patch(context.Background(), Options{Jar: "m.jar", Out: filepath.Join(dir, "out.apk")})
+	if err == nil || !strings.Contains(err.Error(), "had not finished") || time.Since(start) > 10*time.Second {
+		t.Fatalf("after %s: %v", time.Since(start), err)
 	}
 }

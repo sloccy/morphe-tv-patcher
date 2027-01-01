@@ -1,0 +1,219 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
+	"github.com/sloccy/morphe-tv-patcher/internal/sources"
+)
+
+var (
+	blocked  = &sources.FetchError{Attempts: []string{"apkmirror: blocked"}}
+	tampered = &sources.FetchError{Attempts: []string{"signature: mismatch"}, Fatal: true}
+)
+
+func TestAProblemCountsAsReportedOnlyOnceTheMessageIsHandedOver(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", netflix, prime) // Prime Video is handled first
+	rg.fetchErrFor = map[string]error{prime: tampered}
+	marked := int64(-1)
+	rg.atPatch(func(string) { marked = rg.st.App(prime).LastFetchAlert }) // Netflix is being patched: a restart here...
+	rg.r.Run(context.Background(), Options{})
+	if marked != 0 {
+		t.Fatal("...would lose the message: the failure is already marked as reported")
+	}
+	if len(rg.notes) != 1 || rg.st.App(prime).LastFetchAlert == 0 {
+		t.Fatalf("after the run: %v %+v", rg.notes, rg.st.App(prime))
+	}
+}
+
+func TestShuttingDownIsNotAFailure(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime, netflix)
+	ctx, cancel := context.WithCancel(context.Background())
+	inner := rg.r.Deps.Fetch
+	rg.r.Deps.Fetch = func(c context.Context, a sources.App, sdk int) (*sources.Fetched, error) {
+		cancel()
+		_, _ = inner(c, a, sdk)
+		return nil, c.Err()
+	}
+	rg.r.Run(ctx, Options{})
+	if rg.st.App(netflix).FetchFailures+rg.st.App(prime).FetchFailures != 0 || rg.fetches != 1 {
+		t.Fatalf("a restart counted as a failed download (%d fetches)", rg.fetches)
+	}
+}
+
+func TestATamperedFileIsNewsEvenAfterAnOrdinaryFailureWasReported(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	for _, err := range []error{blocked, blocked, blocked, blocked, tampered, tampered, blocked} {
+		rg.fetchErr = err
+		rg.r.Run(context.Background(), Options{})
+	}
+	if len(rg.notes) != 2 || !strings.Contains(rg.notes[0], "cannot download") || !strings.Contains(rg.notes[1], "was refused") {
+		t.Fatalf("notes = %q", rg.notes)
+	}
+}
+
+func TestAMessageDoesNotRepeatOldProblems(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime, netflix)
+	rg.fetchErrFor = map[string]error{prime: tampered}
+	rg.r.Run(context.Background(), Options{})
+	rg.fetchErrFor[netflix] = tampered
+	rg.tags[defSrc] = "v9" // so that Netflix is built again
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 2 || strings.Contains(rg.notes[1], "Prime Video") || !strings.Contains(rg.notes[1], "Netflix") {
+		t.Fatalf("notes = %q", rg.notes)
+	}
+}
+
+func TestAPatcherThatCrashesGetsAFewTriesFirst(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	inner := rg.r.Deps.Patch
+	rg.r.Deps.Patch = func(context.Context, morphe.Options) error { return errors.New("java: killed") }
+	rg.r.Run(context.Background(), Options{})
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 0 {
+		t.Fatalf("reported after two tries: %q", rg.notes)
+	}
+	rg.r.Deps.Patch = inner
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 0 || len(rg.installs()) != 1 {
+		t.Fatalf("it recovered by itself, but: %q %v", rg.notes, rg.installs())
+	}
+}
+
+// Whatever happened to a published file, a TV that still needs it must not be left asking for it.
+func TestAPublishedFileThatIsGoneOrChangedIsBuiltAgain(t *testing.T) {
+	for name, damage := range map[string]func(string) error{
+		"gone":    os.Remove,
+		"changed": func(p string) error { return os.WriteFile(p, []byte("another build"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rg := newRig(t)
+			d := rg.device(t, "TV", "10.0.0.6", prime)
+			rg.r.Run(context.Background(), Options{})
+			w, _ := rg.st.DesiredFor(d.ID, prime)
+			rg.r.Run(context.Background(), Options{})
+			if rg.patches != 1 {
+				t.Fatalf("an intact file was built again (%d times)", rg.patches)
+			}
+			if err := damage(w.File); err != nil {
+				t.Fatal(err)
+			}
+			rg.r.Run(context.Background(), Options{})
+			w, _ = rg.st.DesiredFor(d.ID, prime)
+			if sha, _, err := fileSHA(w.File); err != nil || sha != w.SHA256 {
+				t.Fatalf("the TV is still told to take a file that is not there: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunNowReachesTheTVWithTheNewSetNotBeforeIt(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.8", prime, netflix)
+	seq := func() int { a, _ := rg.st.Agent(d.ID); return a.RunSeq }
+	during := -1
+	rg.atPatch(func(string) { during = seq() })
+	rg.r.Run(context.Background(), Options{Manual: true})
+	if during != 0 {
+		t.Fatal("a TV checking in during the build would use Run now up on its old apps")
+	}
+	if seq() != 1 {
+		t.Fatalf("after the run: %d", seq())
+	}
+}
+
+func TestACrashInARunIsReportedOnceAndTheNextRunWorks(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.8", prime)
+	inner := rg.r.Deps.Patch
+	rg.r.Deps.Patch = func(context.Context, morphe.Options) error { panic("bug") }
+	rg.r.Run(context.Background(), Options{})
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 1 || rg.r.Status().Running {
+		t.Fatalf("notes %q, running %v", rg.notes, rg.r.Status().Running)
+	}
+	if _, waiting := rg.st.Preparing(d.ID); waiting {
+		t.Fatal("the TV is left waiting for a run that is gone")
+	}
+	rg.r.Deps.Patch = inner
+	if res := rg.r.Run(context.Background(), Options{}); !res[0].OK || rg.st.App("crash").LastFetchAlert != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestAFullDiskIsReportedOnceAndOldPartFilesGo(t *testing.T) {
+	rg := newRig(t)
+	rg.now = time.Now()
+	rg.device(t, "TV", "10.0.0.8", prime)
+	old, fresh := filepath.Join(rg.r.Cfg.Cache(), "a.apkm.part"), filepath.Join(rg.r.Cfg.Cache(), "b.apkm.part")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Chtimes(old, rg.now.Add(-2*day), rg.now.Add(-2*day))
+	free, actual := uint64(500<<20), freeSpace
+	freeSpace = func(string) (uint64, error) { return free, nil }
+	defer func() { freeSpace = actual }()
+	rg.r.Run(context.Background(), Options{})
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "500 MB") {
+		t.Fatalf("notes = %q", rg.notes)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("an abandoned download was kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("a download that may be going on was deleted")
+	}
+	free = 50 << 30
+	rg.r.Run(context.Background(), Options{})
+	free = 1 << 20
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 2 {
+		t.Fatalf("a disk that filled up again was not reported: %q", rg.notes)
+	}
+}
+
+func TestAMissingSigningKeyPausesUpdatesInsteadOfMakingANewOne(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.8", prime)
+	key := rg.r.Cfg.Keystore()
+	rg.atPatch(func(string) { // as the first build does
+		_ = os.MkdirAll(filepath.Dir(key), 0o750)
+		if _, err := os.Stat(key); err != nil {
+			_ = os.WriteFile(key, []byte("a key"), 0o600)
+		}
+	})
+	rg.r.Run(context.Background(), Options{})
+	before, _ := rg.st.DesiredFor(d.ID, prime)
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	rg.tags[defSrc] = "v9"
+	rg.r.Run(context.Background(), Options{})
+	rg.r.Run(context.Background(), Options{})
+	if after, _ := rg.st.DesiredFor(d.ID, prime); rg.patches != 1 || after != before {
+		t.Fatal("apps were signed with a new key: every TV would uninstall them")
+	}
+	if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "signing key") {
+		t.Fatalf("notes = %q", rg.notes)
+	}
+	if err := os.WriteFile(key, []byte("a key"), 0o600); err != nil { // restored
+		t.Fatal(err)
+	}
+	if res := rg.r.Run(context.Background(), Options{}); !res[0].OK {
+		t.Fatalf("%+v", res)
+	}
+}

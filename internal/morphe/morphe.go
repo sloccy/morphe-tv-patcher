@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 )
 
 // Options describes one patch run.
@@ -56,12 +58,31 @@ func (o Options) Args() []string {
 	return append(a, o.Input)
 }
 
+// How long Morphe may take. Patching a big app on a small machine takes many minutes; a Java process
+// that hangs would otherwise hold up every later run, without a word, until somebody noticed.
+var (
+	patchTimeout = time.Hour
+	listTimeout  = 10 * time.Minute
+	killWait     = 10 * time.Second // for the output of a killed process, which a child of it can hold open
+)
+
 // runJava is replaced in tests.
 var runJava = func(ctx context.Context, args ...string) ([]byte, error) {
+	limit := listTimeout
+	if slices.Contains(args, "patch") {
+		limit = patchTimeout
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "java", args...) //nolint:gosec // fixed binary; arguments are file paths and patch names, never a shell string
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = killWait
 	err := cmd.Run()
+	if err != nil && ctx.Err() != nil && parent.Err() == nil {
+		err = fmt.Errorf("it was stopped because it had not finished after %s", limit)
+	}
 	return out.Bytes(), err
 }
 
@@ -112,7 +133,11 @@ func AdoptKeystore(log []byte, jar, dest string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dest, b, 0o600); err != nil { //nolint:gosec // dest is our own keystore path from configuration
+	tmp := dest + ".new"                                // half a key would be worse than none: it cannot sign, and it looks like one
+	if err := os.WriteFile(tmp, b, 0o600); err != nil { //nolint:gosec // dest is our own keystore path from configuration
+		return err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
 		return err
 	}
 	slog.Warn("new signing keystore saved; BACK IT UP, losing it means uninstalling each app before it can update", "path", dest)

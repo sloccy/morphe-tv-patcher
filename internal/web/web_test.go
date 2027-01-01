@@ -788,7 +788,7 @@ func TestNotifyTestRoute(t *testing.T) {
 		t.Errorf("sent: %d %s", code, body)
 	}
 	_, state := do(t, srv, "GET", "/api/state", "", nil)
-	if !strings.Contains(state, `"notify":{"configured":true}`) {
+	if !strings.Contains(state, `"notify":{"configured":true,`) {
 		t.Errorf("state: %s", state)
 	}
 	s.Notifier = fakeNotifier{on: true, err: errors.New("Telegram answered HTTP 401")}

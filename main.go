@@ -84,10 +84,14 @@ type app struct {
 	runner *runner.Runner
 	ring   *runner.Ring
 	hc     *http.Client
-	tg     *notify.Telegram
+	tg     *notify.Outbox
 }
 
-func setup() (*app, error) {
+// serverPatience is how long a starting server waits for the one it replaces to let go of the state.
+const serverPatience = 30 * time.Second
+
+// setup prepares everything with the store that open returns.
+func setup(open func(dir string) (*store.Store, error)) (*app, error) {
 	cfg, err := config.FromEnv(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -98,7 +102,7 @@ func setup() (*app, error) {
 	if err := cfg.Ensure(); err != nil {
 		return nil, err
 	}
-	if a.st, err = store.Open(cfg.DataDir + "/state"); err != nil {
+	if a.st, err = open(filepath.Join(cfg.DataDir, "state")); err != nil {
 		return nil, err
 	}
 	env := sources.DefaultEnv()
@@ -175,25 +179,27 @@ func setup() (*app, error) {
 		Patch:     morphe.Patch,
 		PackageOf: verify.PackageOf,
 	}
-	tg := &notify.Telegram{Token: cfg.TelegramToken, Chat: cfg.TelegramChat}
-	a.tg = tg
-	a.runner = runner.New(cfg, a.st, deps, tg.Send)
+	a.tg = notify.NewOutbox(&notify.Telegram{Token: cfg.TelegramToken, Chat: cfg.TelegramChat}, filepath.Join(cfg.DataDir, "state", "outbox.json"))
+	a.runner = runner.New(cfg, a.st, deps, a.tg.Send)
 	return a, nil
 }
 
 func cmdRun() error {
-	a, err := setup()
+	a, err := setup(func(dir string) (*store.Store, error) { return store.OpenExclusive(dir, serverPatience) })
 	if err != nil {
 		return err
 	}
+	defer func() { _ = a.st.Close() }()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	agent := &agentapi.Server{Store: a.st, Version: version, AgentAPK: a.cfg.AgentAPK, Interval: a.cfg.AgentInterval,
-		AlertAfter: a.cfg.AgentAlertAfter, UpdateCooldown: a.cfg.AgentUpdateCooldown, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat, Notify: a.tg.Send}
+		AlertAfter: a.cfg.AgentAlertAfter, UpdateCooldown: a.cfg.AgentUpdateCooldown, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat,
+		Notify: func(_ context.Context, text string) { a.tg.Queue(text) }} // a TV's request does not wait for Telegram
 	srv := &http.Server{
 		Addr: fmt.Sprintf("%s:%d", a.cfg.WebBind, a.cfg.WebPort),
 		Handler: (&web.Server{Store: a.st, Backend: a.runner, Notifier: a.tg, Log: a.ring, Version: version, Agent: agent.Handler(), Keystore: a.cfg.Keystore(),
+			Interval: a.cfg.AgentInterval, AlertAfter: a.cfg.AgentAlertAfter,
 			AllowedHostSuffixes: a.cfg.AllowedHostSuffixes, AllowedOwners: a.cfg.PatchSourcesAllowedOwners}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
@@ -223,18 +229,21 @@ func cmdRun() error {
 			}
 		}()
 	}
-	if err := agentapi.Advertise(ctx, a.cfg.WebPort); err != nil {
+	go a.tg.Run(ctx)
+	if onlyLocal(a.cfg.WebBind) {
+		slog.Info("the web page is only reachable from this machine, so TVs are not told where it is", "bind", a.cfg.WebBind)
+	} else if err := agentapi.Advertise(ctx, a.cfg.WebPort); err != nil {
 		slog.Warn("TVs cannot find this server on their own; the app will ask for its address", "err", err)
 	}
 	go func() { // the TVs' silence alert: a TV that is on and well checks in every AgentInterval
 		t := time.NewTicker(10 * time.Minute)
 		defer t.Stop()
 		for {
+			agent.CheckSilence(ctx) // also at once: it notes how long this server was away
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				agent.CheckSilence(ctx)
 			}
 		}
 	}()
@@ -246,6 +255,12 @@ func cmdRun() error {
 		return errors.Join(srv.Shutdown(shutdown), public.Shutdown(shutdown))
 	}
 	return srv.Shutdown(shutdown)
+}
+
+// onlyLocal says whether a listener on bind can only be reached from this machine.
+func onlyLocal(bind string) bool {
+	ip := net.ParseIP(strings.Trim(bind, "[]"))
+	return bind == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 type listFlag []string
@@ -264,16 +279,28 @@ func cmdOnce(args []string) error {
 	var apps listFlag
 	fs.Var(&apps, "app", "package to handle (repeatable, or comma separated)")
 	_ = fs.Parse(args)
-	a, err := setup()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	a, err := setup(func(dir string) (*store.Store, error) {
+		st, err := store.OpenExclusive(dir, 0)
+		if errors.Is(err, store.ErrInUse) && (*dry || *noDev) {
+			return store.OpenReadOnly(dir) // builds only, beside the running server
+		}
+		return st, err
+	})
+	if errors.Is(err, store.ErrInUse) { // the server is running: it does the work, or it would undo what we record
+		cfg, err := config.FromEnv(os.Getenv)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "the server is running; asking it for the run")
+		return askServer(ctx, serverURL(cfg), runRequest{Device: *device, Force: *force, Apps: apps}, 2*time.Second, os.Stdout)
+	}
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	defer func() { _ = a.st.Close() }()
 	o := runner.Options{DeviceID: *device, Force: *force, DryRun: *dry, NoDevice: *noDev, Packages: apps, ABIs: abi.Parse(*abiList), Source: *source}
-	if len(apps) == 1 {
-		o.Package = apps[0]
-	}
 	bad := false
 	for _, r := range a.runner.Run(ctx, o) {
 		status := "ok  "
@@ -288,6 +315,15 @@ func cmdOnce(args []string) error {
 	return nil
 }
 
+// beside opens the state for a debugging command: normally, or without writing while the server runs.
+func beside(dir string) (*store.Store, error) {
+	st, err := store.OpenExclusive(dir, 0)
+	if errors.Is(err, store.ErrInUse) {
+		return store.OpenReadOnly(dir)
+	}
+	return st, err
+}
+
 func cmdFetch(args []string) error {
 	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
 	pkg := fs.String("package", "", "package name")
@@ -299,7 +335,7 @@ func cmdFetch(args []string) error {
 	if *pkg == "" {
 		return errors.New("usage: fetch --package com.example.app [--version V]")
 	}
-	a, err := setup()
+	a, err := setup(beside)
 	if err != nil {
 		return err
 	}
@@ -399,7 +435,7 @@ func cmdResolve(args []string) error {
 	pkg := fs.String("package", "", "only this package (default: every supported app)")
 	source := fs.String("source", "", "only this patch source id (default: every source)")
 	_ = fs.Parse(args)
-	a, err := setup()
+	a, err := setup(beside)
 	if err != nil {
 		return err
 	}

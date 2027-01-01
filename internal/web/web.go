@@ -52,6 +52,11 @@ type Notifier interface {
 	Test(ctx context.Context) error
 }
 
+// Outbox is a Notifier that keeps what it could not deliver.
+type Outbox interface {
+	Undelivered() (n int, lastErr string)
+}
+
 // Server serves the API and the page.
 type Server struct {
 	Store    *store.Store
@@ -68,6 +73,11 @@ type Server struct {
 	AllowedOwners []string
 	// Keystore is the path of the signing keystore, for the backup reminder. Empty shows none.
 	Keystore string
+	// Interval is how often a TV is meant to check in, and AlertAfter how long it may be silent before
+	// a message says so (0 = no message). The health of each TV is judged by them.
+	Interval   time.Duration
+	AlertAfter time.Duration
+	Now        func() time.Time // nil = time.Now
 
 	saving sync.Mutex // one change to apps or sets is checked at a time
 }
@@ -309,6 +319,9 @@ type deviceRow struct {
 	Agent     *agentRow                `json:"agent,omitempty"`
 	Wanted    map[string]string        `json:"wanted,omitempty"`    // package -> version queued for the TV to take
 	Preparing *store.Prep              `json:"preparing,omitempty"` // the run is still building this TV's set; it is published all at once
+	Health    health                   `json:"health"`
+	Updated   string                   `json:"updated,omitempty"` // the last time an app was installed or updated on it
+	History   []store.InstallEvent     `json:"history,omitempty"` // newest first
 }
 
 // agentRow is what the page shows about a TV's app.
@@ -431,7 +444,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			row.Info, row.Is64 = &info, abi.Is64(info.ABIs)
 		}
 		wanted := s.Store.Desired(d.ID)
-		if a, ok := s.Store.Agent(d.ID); ok {
+		a, paired := s.Store.Agent(d.ID)
+		if paired {
 			row.Agent = &agentRow{EnrolledAt: a.EnrolledAt, LastSeen: a.LastSeen, Version: a.Version, SendLog: a.SendLog, Report: a.Report}
 			if p, ok := s.Store.Preparing(d.ID); ok {
 				row.Preparing = &p
@@ -458,6 +472,10 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 				row.Last = append(row.Last, res)
 			}
 		}
+		row.Health, row.History = s.healthOf(&row, a, paired, wanted), s.Store.History(d.ID)
+		for _, in := range row.Installs {
+			row.Updated = max(row.Updated, in.InstalledAt)
+		}
 		devs = append(devs, row)
 	}
 	out["devices"] = devs
@@ -476,7 +494,13 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	out["sets"] = setRows
 	out["learning"] = s.Backend.Learning()
-	out["notify"] = map[string]bool{"configured": s.Notifier != nil && s.Notifier.Configured()}
+	nt := map[string]any{"configured": s.Notifier != nil && s.Notifier.Configured(), "offline_days": int(s.AlertAfter / (24 * time.Hour))}
+	if o, ok := s.Notifier.(Outbox); ok {
+		if n, why := o.Undelivered(); n > 0 {
+			nt["undelivered"], nt["error"] = n, why
+		}
+	}
+	out["notify"] = nt
 	warnings := s.Backend.Warnings()
 	if warnings == nil {
 		warnings = []runner.Problem{}
@@ -873,8 +897,9 @@ func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Device string `json:"device"`
-		Force  bool   `json:"force"`
+		Device string   `json:"device"`
+		Force  bool     `json:"force"`
+		Apps   []string `json:"apps"` // only these packages (none = all)
 	}
 	if r.ContentLength != 0 && !decode(w, r, &in) {
 		return
@@ -889,7 +914,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.Backend.Trigger(runner.Options{DeviceID: in.Device, Force: in.Force, Manual: true}) {
+	if !s.Backend.Trigger(runner.Options{DeviceID: in.Device, Force: in.Force, Packages: in.Apps, Manual: true}) {
 		fail(w, http.StatusConflict, "a run is already queued")
 		return
 	}

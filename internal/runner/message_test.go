@@ -17,11 +17,12 @@ func TestTelegramTextOmitsSuccessfulInstalls(t *testing.T) {
 func TestTelegramTextListsProblemsBrieflyOnce(t *testing.T) {
 	res := []Result{
 		{Device: "Living <Room>", Name: "YouTube", OK: true, Changed: true, Alert: true, From: "4.10.1", To: "4.12.0", Patches: "v1.5.0"},
-		{Device: "Bedroom", OK: false, Alert: true, Short: "Bedroom: not reachable", Message: "long text. more"},
+		{Device: "Bedroom", OK: false, Alert: true, Short: "Bedroom <2>: not reachable", Message: "long text. more"},
 		{Device: "Bedroom", OK: false, Message: "Hulu: patching failed. details"},
-		{Device: "Bedroom", OK: false, Alert: true, Short: "Bedroom: not reachable"},
+		{Device: "Bedroom", OK: false, Alert: true, Short: "Bedroom <2>: not reachable"},
 	}
-	want := "<b>Problems</b>\nBedroom: not reachable\nHulu: patching failed"
+	// Hulu's failure is not an alert: it was said before, or has not lasted long enough
+	want := "<b>⚠️ TV Patcher needs a look</b>\n• Bedroom &lt;2&gt;: not reachable"
 	if got := telegramText(res); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}

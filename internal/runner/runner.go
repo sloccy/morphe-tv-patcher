@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -51,7 +52,7 @@ type Deps struct {
 type Options struct {
 	DeviceID string   // only this device ("" = all)
 	Package  string   // only this app
-	Packages []string // with NoDevice: the apps to patch
+	Packages []string // only these apps; with NoDevice: the apps to patch
 	Force    bool     // reinstall even if up to date
 	Manual   bool     // started from the page (Run now): connect to the TVs and check what is really installed
 	DryRun   bool     // patch but do not install
@@ -114,12 +115,20 @@ type Runner struct {
 	// staged holds the files this run has built for TVs whose sets are not published yet, which
 	// cleaning up the output folder must leave alone. Only the run's own goroutine touches it.
 	staged map[string]bool
+	// said holds the problems this run is about to report, by failure key. They are marked as
+	// reported once the message has been handed over, so a restart in the middle of a run (which can
+	// take an hour) does not lose the only message there would ever be.
+	said map[string]saidMark
+	sums map[string]fileSum // checksums of published files, by path
 }
+
+// saidMark is one problem being reported; fatal as in noteFailure.
+type saidMark struct{ fatal bool }
 
 // New makes a Runner.
 func New(cfg config.Config, st *store.Store, d Deps, notify func(context.Context, string)) *Runner {
 	return &Runner{Cfg: cfg, Store: st, Deps: d, Notify: notify, Now: time.Now, wake: make(chan Options, 1),
-		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{}}
+		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{}, said: map[string]saidMark{}, sums: map[string]fileSum{}}
 }
 
 // Status returns a copy of the current status.
@@ -303,11 +312,12 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 	r.status.Running, r.status.StartedAt, r.status.Steps = true, r.Now(), nil
 	r.mu.Unlock()
 
+	r.said = map[string]saidMark{}
 	var results []Result
 	if !o.NoDevice && !o.DryRun {
-		results = r.stale() // before the pass, while what is wanted is still what the TVs have had a chance to take
+		results = append(r.housekeeping(), r.stale()...) // before the pass, while what is wanted is still what the TVs have had a chance to take
 	}
-	results = append(results, r.pass(ctx, o)...)
+	results = append(results, r.guardedPass(ctx, o)...)
 
 	for i := range results {
 		results[i].At = r.Now()
@@ -315,10 +325,33 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 	r.mu.Lock()
 	r.status.Running, r.status.FinishedAt, r.status.Results, r.status.Steps = false, r.Now(), results, nil
 	r.mu.Unlock()
+	if o.NoDevice || o.DryRun { // somebody is watching the output, and nothing on a TV depends on it
+		r.said = map[string]saidMark{}
+		return results
+	}
 	if text := telegramText(results); text != "" && r.Notify != nil {
 		r.Notify(ctx, text)
 	}
+	r.markSaid()
 	return results
+}
+
+// guardedPass is pass, except that a bug in it costs one run and not the server: the scheduler, the
+// page and the TVs' requests all live in this process.
+func (r *Runner) guardedPass(ctx context.Context, o Options) (out []Result) {
+	const key = "crash"
+	defer func() {
+		p := recover()
+		if p == nil {
+			r.noteRecovered(key)
+			return
+		}
+		slog.Error("a run crashed", "panic", p, "stack", string(debug.Stack()))
+		err := fmt.Errorf("the run crashed: %v", p)
+		out = append(out, Result{Alert: r.noteFailure(key, err, true), Message: err.Error() + ". Nothing more was done in it; the next run tries again. The log on the page has the details.",
+			Short: "A run crashed; the log on the page has the details"})
+	}()
+	return r.pass(ctx, o)
 }
 
 // conn is one device's share of a run. A device has an agent (the TV Patcher app on it) or, for a patch-only run,
@@ -345,6 +378,11 @@ type appKey struct{ pkg, src, choice string }
 func (r *Runner) pass(ctx context.Context, o Options) []Result {
 	var out []Result
 	r.staged = map[string]bool{}
+	if err := r.signingKey(); err != nil {
+		return []Result{{Alert: r.noteFailure("signing-key", err, true), Message: err.Error(),
+			Short: "The signing key is missing, so updates are paused. Restore keystore/morphe.keystore from your backup; the page says more"}}
+	}
+	r.noteRecovered("signing-key")
 
 	var conns []conn
 	settings := r.Store.Settings()
@@ -398,9 +436,6 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 				continue
 			}
 			r.forgetUnwanted(d.ID, apps)
-			if o.Manual || o.Force {
-				r.Store.BumpRunSeq(d.ID) // so the app installs without waiting for the TV to be idle
-			}
 			conns = append(conns, c)
 		}
 	}
@@ -409,7 +444,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 	byApp := map[appKey][]*conn{}
 	for i := range conns {
 		for _, c := range conns[i].apps {
-			if o.Package == "" || o.Package == c.Package {
+			if (o.Package == "" || o.Package == c.Package) && (len(o.Packages) == 0 || slices.Contains(o.Packages, c.Package)) {
 				id := c.Source
 				if src, ok := r.Store.Source(id); ok {
 					id = src.ID // an empty source means the first one
@@ -465,23 +500,19 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 			r.Store.ClearPreparing(id)
 		}
 	}()
-	defer func() { // Run now: every TV in it looks again, even one with nothing new to install
-		if o.Manual || o.Force {
-			for id := range remaining {
-				r.Store.Kick(id)
-			}
-		}
-	}()
 	finished := func(k appKey) {
 		for _, c := range byApp[k] {
 			if c.agent {
-				r.notePrepared(ctx, c, remaining, &out)
+				r.notePrepared(ctx, o, c, remaining, &out)
 			}
 		}
 	}
 
 	warned := map[string]bool{}
 	for _, k := range keys {
+		if ctx.Err() != nil { // shutting down: what fails from here says nothing about the apps
+			break
+		}
 		ld := srcs[k.src]
 		if ld.err != nil {
 			alert := r.noteFailure("source:"+k.src, ld.err, false)
@@ -559,7 +590,8 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 		if c.agent && !o.Force {
 			// The TV pulls: the build is wanted once the server has recorded it, and it is there once the
 			// app has reported it. Either way there is nothing to build.
-			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID && w.Choice == choice {
+			// The exception is a file that is no longer what the TV was promised: the TV could never take it.
+			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID && w.Choice == choice && r.intact(w) {
 				state := "queued for the TV, which takes it at its next check"
 				if has && in.ContentID == w.ContentID && in.APKVersion == newest {
 					state = "up to date"
@@ -588,11 +620,10 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 		groups[k] = append(groups[k], c)
 	}
 	sort.Strings(keys)
-	recovered := false
 	built := map[string]string{} // build key -> the file this run patched for it
 	for _, key := range keys {
 		gc := groups[key]
-		out = append(out, r.appGroup(ctx, o, ld, pkg, name, listed.TargetFor(gc[0].abis), ov, gc, key, built, &recovered)...)
+		out = append(out, r.appGroup(ctx, o, ld, pkg, name, listed.TargetFor(gc[0].abis), ov, gc, key, built)...)
 	}
 	r.prune(pkg)
 	return out
@@ -600,7 +631,7 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 
 // appGroup fetches, patches and installs one app for devices that share a CPU list.
 func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name, newest string,
-	ov store.Override, gc []*conn, key string, built map[string]string, recovered *bool) []Result {
+	ov store.Override, gc []*conn, key string, built map[string]string) []Result {
 	rel, mpp, src := ld.rel, ld.mpp, ld.src
 	var out []Result
 	res := func(c *conn, ok bool, msg string) Result {
@@ -618,6 +649,9 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 	fetched, err := r.Deps.Fetch(ctx, sources.App{Package: pkg, Name: name, Version: newest, Codes: listed.Codes(newest), Sources: ov.Sources,
 		SignerPin: strings.ToLower(ov.SignerSHA256), SlugOverride: ov.APKMirror, ABIs: abis, AllowPhone: src.AllowPhone}, sdk)
 	if err != nil {
+		if ctx.Err() != nil {
+			return out // shutting down, not a failed download
+		}
 		fe, _ := errors.AsType[*sources.FetchError](err)
 		if fe != nil {
 			_ = r.Store.SetBuilds(pkg, newest, fe.Available)
@@ -643,7 +677,10 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		for i, c := range gc {
 			x := res(c, false, msg)
 			x.Alert = alert && i == 0 // one message per app and CPU group, not per device
-			x.Short = fmt.Sprintf("%s: cannot download %s", name, newest)
+			x.Short = fmt.Sprintf("%s: cannot download %s. Add the file on the page, under Last run", name, newest)
+			if fe != nil && fe.Fatal {
+				x.Short = fmt.Sprintf("%s: a file for %s was refused (wrong signature or not the right app). Nothing was installed; the page has the details", name, newest)
+			}
 			x.Get = get
 			out = append(out, x)
 		}
@@ -658,9 +695,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			a.CacheFiles[fetched.Path] = newest
 		})
 	}
-	if r.noteRecovered(pkg) {
-		*recovered = true
-	}
+	r.noteRecovered(pkg)
 
 	// Patch once for this input file, unless this very build was made before and its result is
 	// still on disk: earlier, or a moment ago for TVs with another CPU list that get the same
@@ -688,6 +723,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			if err != nil {
 				return err
 			}
+			_ = r.signingKey() // the first build makes the key: remember it from now on
 			if id = contentID(pkg, out2); id != "" {
 				_ = r.Store.SetPatchedID(pkg, bk, id)
 				built[bk] = out2
@@ -721,7 +757,10 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 	if patchErr == nil {
 		r.noteRecovered(failKey)
 	} else if ctx.Err() == nil {
-		alertPatch = r.noteFailure(failKey, patchErr, true) // at once, but once: not again every six hours
+		// A patch that does not apply fails the same way every time, so that is said at once. Anything
+		// else (Java ran out of memory, the disk was full) gets the usual few tries.
+		_, certain := errors.AsType[*morphe.PatchError](patchErr)
+		alertPatch = r.noteFailure(failKey, patchErr, certain)
 	}
 	p := &patched{path: out2, err: patchErr, installedPkg: pkg, choice: choice}
 	if patchErr == nil {
@@ -758,11 +797,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			cur = in
 		}
 		if c.agent {
-			x := r.deliver(c, o, pkg, name, newest, rel.Tag, src.ID, fetched.Detail, id, ov, p, cur)
-			if *recovered && x.OK { // or the news that the download problem is over never goes out
-				x.Message, x.Alert, *recovered = "recovered, "+x.Message, true, false
-			}
-			out = append(out, x)
+			out = append(out, r.deliver(c, o, pkg, name, newest, rel.Tag, src.ID, fetched.Detail, id, ov, p, cur))
 			continue
 		}
 		out = append(out, res(c, false, name+" on "+c.dev.Name+": no TV app on this device"))
@@ -800,7 +835,7 @@ func (r *Runner) stale() []Result {
 			continue // a TV that is not checking in has its own message
 		}
 		now := r.Now()
-		if last, ok := lastAgentSeen(agent); ok && now.Sub(last) >= store.ReconnectGap {
+		if last, ok := agent.LastContact(); ok && now.Sub(last) >= agent.AwayAfter() {
 			continue // while the TV is away, the offline policy owns notifications
 		}
 		reset := agent.ReconnectedAt != ""
@@ -822,11 +857,20 @@ func (r *Runner) stale() []Result {
 				if a.FirstFailure == 0 {
 					a.FirstFailure = now.Unix()
 				}
-				if a.LastFetchAlert == 0 && now.Sub(time.Unix(a.FirstFailure, 0)) >= r.Cfg.AgentStaleAfter {
-					a.LastFetchAlert, alert = now.Unix(), true
-				}
+				alert = a.LastFetchAlert == 0 && now.Sub(time.Unix(a.FirstFailure, 0)) >= r.Cfg.AgentStaleAfter
 			})
+			if t, ok := agent.Troubles[pkg]; ok && len(t.Alerted) > 0 {
+				continue // the TV said why, and that was passed on already
+			}
 			if alert {
+				r.said[k] = saidMark{}
+				// and if the TV has a reason of its own, this message covers it
+				_ = r.Store.UpdateAgent(d.ID, func(a *store.Agent) {
+					if t, ok := a.Troubles[pkg]; ok {
+						t.Alerted = append(t.Alerted, t.Kind)
+						a.Troubles[pkg] = t
+					}
+				})
 				name := w.Name
 				if name == "" {
 					name = patches.PrettyName(pkg)
@@ -843,18 +887,6 @@ func (r *Runner) stale() []Result {
 	return out
 }
 
-// lastAgentSeen returns the last check-in, or the enrollment time before the first check-in.
-func lastAgentSeen(a store.Agent) (time.Time, bool) {
-	for _, value := range []string{a.LastSeen, a.EnrolledAt} {
-		if value == "" {
-			continue
-		}
-		last, err := time.Parse(time.RFC3339, value)
-		return last, err == nil
-	}
-	return time.Time{}, false
-}
-
 func staleKey(deviceID, pkg string) string { return "stale:" + deviceID + "/" + pkg }
 
 // noteNoBuild records that a version has no build for a CPU list and reports whether this is
@@ -865,50 +897,55 @@ func (r *Runner) noteNoBuild(pkg, version, key string) bool {
 
 // noteOnce reports whether this is the first time k has come up.
 func (r *Runner) noteOnce(k string) bool {
-	first := r.Store.App(k).LastFetchAlert == 0
-	if first {
-		now := r.Now().Unix()
-		_ = r.Store.UpdateApp(k, func(a *store.AppState) { a.LastFetchAlert = now })
+	_, saying := r.said[k]
+	if saying || r.Store.App(k).LastFetchAlert != 0 {
+		return false
 	}
-	return first
+	r.said[k] = saidMark{}
+	return true
 }
 
 // noteFailure counts a failed cycle for key and reports whether to alert: only after
 // FailuresBeforeAlert in a row (a wrong or tampered file alerts at once), and then only once: not again
-// until it has cleared (noteRecovered) and gone wrong again.
+// until it has cleared (noteRecovered) and gone wrong again. The one exception is a problem that was
+// reported as an ordinary failure and turns out to be a fatal one: that is different news.
 func (r *Runner) noteFailure(key string, err error, fatal bool) bool {
-	return r.noteFailureAfter(key, err, fatal, r.Cfg.FailuresBeforeAlert)
-}
-
-// noteFailureAfter is noteFailure with its own number of failed cycles before the alert.
-func (r *Runner) noteFailureAfter(key string, err error, fatal bool, after int) bool {
-	now := r.Now()
 	alert := false
+	mark, saying := r.said[key]
 	_ = r.Store.UpdateApp(key, func(a *store.AppState) {
 		a.FetchFailures++
-		msg := err.Error()
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
-		a.LastFetchError = msg
-		first := a.LastFetchAlert == 0 // nothing was said about this since it last worked
-		if first && (fatal || a.FetchFailures >= after) {
-			alert = true
-			a.LastFetchAlert = now.Unix()
+		a.LastFetchError = clip(err.Error(), 500)
+		if fatal {
+			alert = !a.FatalAlerted && !mark.fatal
+		} else {
+			alert = a.LastFetchAlert == 0 && !saying && a.FetchFailures >= r.Cfg.FailuresBeforeAlert
 		}
 	})
+	if alert {
+		r.said[key] = saidMark{fatal: fatal}
+	}
 	return alert
 }
 
-// noteRecovered clears the failure counters and says whether an alert had gone out before.
-func (r *Runner) noteRecovered(key string) bool {
-	was := r.Store.App(key).LastFetchAlert != 0
-	if st := r.Store.App(key); st.FetchFailures != 0 || was || st.FirstFailure != 0 {
-		_ = r.Store.UpdateApp(key, func(a *store.AppState) {
-			a.FetchFailures, a.LastFetchError, a.LastFetchAlert, a.FirstFailure = 0, "", 0, 0
+// markSaid records that the problems this run found have been reported.
+func (r *Runner) markSaid() {
+	now := r.Now().Unix()
+	for k, m := range r.said {
+		_ = r.Store.UpdateApp(k, func(a *store.AppState) {
+			a.LastFetchAlert, a.FatalAlerted = now, a.FatalAlerted || m.fatal
 		})
 	}
-	return was
+	r.said = map[string]saidMark{}
+}
+
+// noteRecovered clears the failure counters. That is not news: a problem that is over is not reported.
+func (r *Runner) noteRecovered(key string) {
+	delete(r.said, key)
+	if st := r.Store.App(key); st.FetchFailures != 0 || st.LastFetchAlert != 0 || st.FirstFailure != 0 {
+		_ = r.Store.UpdateApp(key, func(a *store.AppState) {
+			a.FetchFailures, a.LastFetchError, a.LastFetchAlert, a.FirstFailure, a.FatalAlerted = 0, "", 0, 0, false
+		})
+	}
 }
 
 // dropOld runs after an app was installed at version: the downloaded bundles for older versions
