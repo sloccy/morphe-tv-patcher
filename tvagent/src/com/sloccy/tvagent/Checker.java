@@ -266,6 +266,7 @@ final class Checker {
      */
     private JSONObject awaitPreparing(JSONObject m) {
         JSONObject p = m.optJSONObject("preparing");
+        prefs.putInt("preparing", p == null ? 0 : 1);
         if (p == null) return m;
         if (!runNow) {
             log.line("the server is still preparing this TV's apps (" + p.optInt("done") + " of " + p.optInt("total")
@@ -431,8 +432,9 @@ final class Checker {
      */
     private Installer.Launcher confirmLauncher() {
         if (launcher != null) return launcher;
-        // only once the puppeteer has really pressed a confirmation: until then a dialog nobody presses would just sit on the screen
-        if (Puppet.connected && prefs.getLong("puppet_pressed_at", 0) > 0 && DeviceFacts.canDrawOverlays(ctx)
+        // only once the puppeteer has really pressed a confirmation, or while somebody is still setting the TV up and can press it
+        // instead: otherwise a dialog nobody presses would just sit on the screen
+        if (Puppet.connected && (prefs.getLong("puppet_pressed_at", 0) > 0 || prefs.justPaired()) && DeviceFacts.canDrawOverlays(ctx)
                 && (DeviceFacts.screenOn(ctx) || (wakeOk && Waker.allowed(ctx)))) return background;
         return null;
     }
@@ -716,7 +718,7 @@ final class Checker {
         apk.delete();
         boolean sameVersion = before != null && Versions.same(before.versionName, before.versionCode, wantName, wantCode, version);
         String from = before == null ? "new" : Versions.shown(before.versionName, before.versionCode, wantName, wantCode, version);
-        item(pkg, name, "installed", "installed " + version + " (was " + from + ")", version, version);
+        item(pkg, name, "installed", before == null ? "newly installed" : sameVersion ? "installed again" : "updated from " + from, version, version);
         // the same version again means new patches, and saying "13.2.2 → 13.2.2" would read as an update that did nothing
         String line;
         if (sameVersion) line = name + " " + version + (patchesTag.isEmpty() ? ", rebuilt" : ", new patches " + patchesTag);

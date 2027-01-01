@@ -28,7 +28,7 @@ import java.util.List;
  */
 public final class PuppetService extends AccessibilityService {
     private static PuppetService instance;
-    private static final long STEP_TIMEOUT_MS = 60_000L; // one way of reaching a setting gets this long (a TV's lists are long and move one step at a time)
+    private static final long STEP_TIMEOUT_MS = 20_000L; // a way of reaching a setting is given up on when nothing has moved for this long
     private static final long SCREEN_OPEN_MS = 3_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -51,6 +51,9 @@ public final class PuppetService extends AccessibilityService {
     private long attemptAt;
     private long clickedAt;
     private boolean screenSeen;
+    private boolean ended;         // the current access is dealt with; more events from its screen are not about the next one
+    private long progressAt;       // when something last moved
+    private String lastList = "";  // what the list showed then
     private final List<String> report = new ArrayList<>();
     private String appLabel = "TV Patcher";
 
@@ -70,6 +73,9 @@ public final class PuppetService extends AccessibilityService {
             appLabel = getPackageManager().getApplicationLabel(getApplicationInfo()).toString();
             applyInfo();
             listenForScreenOn();
+            if (MainActivity.settingUp) { // somebody is setting the app up and has just switched this on: do the rest for them
+                main.postDelayed(() -> grant(this, Accesses.missing(this)), 1_000L);
+            }
         } catch (Throwable t) {
             Puppet.line("onServiceConnected failed: " + t);
         }
@@ -335,7 +341,7 @@ public final class PuppetService extends AccessibilityService {
         }, 300);
         main.postDelayed(() -> {
             try {
-                if (queue != null && qi == task && qi < queue.size() && !queue.get(qi).granted.test(this)
+                if (queue != null && !ended && qi == task && qi < queue.size() && !queue.get(qi).granted.test(this)
                         && android.os.Build.VERSION.SDK_INT >= 33) {
                     Puppet.line("  not changed yet: pressing OK on the focused row");
                     Newer.pressOk(this);
@@ -404,6 +410,7 @@ public final class PuppetService extends AccessibilityService {
         navStep = 0;
         scrolls = 0;
         screenSeen = false;
+        ended = false;
         if (queue == null || qi >= queue.size()) {
             finishRun();
             return;
@@ -438,24 +445,33 @@ public final class PuppetService extends AccessibilityService {
             return;
         }
         main.postDelayed(this::checkOpened, SCREEN_OPEN_MS);
-        final int mine = attemptNo;
-        final int task = qi;
-        main.postDelayed(() -> { // a way that has not got there in time is given up on, so a screen that goes nowhere cannot hold things up
+        progressAt = attemptAt;
+        watch(qi, attemptNo);
+    }
+
+    /** Gives up on a way that stopped getting anywhere, so a screen that goes nowhere cannot hold things up. */
+    private void watch(int task, int attempt) {
+        main.postDelayed(() -> {
             try {
-                if (queue != null && qi == task && attemptNo == mine && qi < queue.size() && !queue.get(qi).granted.test(this)) {
-                    Puppet.line("  that way did not get there in " + STEP_TIMEOUT_MS / 1000 + " s, trying another");
+                if (queue == null || ended || qi != task || attemptNo != attempt) return;
+                if (queue.get(qi).granted.test(this)) {
+                    endTask("on", true); // switched on, and the screen said nothing more
+                } else if (System.currentTimeMillis() - progressAt < STEP_TIMEOUT_MS) {
+                    watch(task, attempt);
+                } else {
+                    Puppet.line("  nothing has moved for " + STEP_TIMEOUT_MS / 1000 + " s, trying another way");
                     openNextAttempt();
                 }
             } catch (Throwable t) {
                 Puppet.line("watchdog failed: " + t);
             }
-        }, STEP_TIMEOUT_MS);
+        }, 3_000L);
     }
 
     /** A screen that opens shows up as a settings window; one that does not gets the next way. */
     private void checkOpened() {
         try {
-            if (queue == null || qi >= queue.size()) return;
+            if (queue == null || ended || qi >= queue.size()) return;
             if (!screenSeen && System.currentTimeMillis() - attemptAt >= SCREEN_OPEN_MS) {
                 Puppet.line("  nothing appeared, trying another way");
                 openNextAttempt();
@@ -466,6 +482,7 @@ public final class PuppetService extends AccessibilityService {
     }
 
     private void grantStep(Snap s) {
+        if (ended || attemptNo >= attempts.size()) return;
         Accesses.Access a = queue.get(qi);
         long now = System.currentTimeMillis();
         if (a.granted.test(this)) {
@@ -481,6 +498,7 @@ public final class PuppetService extends AccessibilityService {
                 click(s.textNodes.get(i));
                 navStep++;
                 scrolls = 0;
+                progressAt = now;
             } else if (scrolls < 160) { // further down the list
                 scrolls++;
                 moveDown(s);
@@ -497,20 +515,22 @@ public final class PuppetService extends AccessibilityService {
             }
         }
         if (stage == 2 && now - clickedAt > 3_000L) stage = 1; // it did not take: look again
+        // the list of apps being optimised is the other way round: on means Android may put the app to sleep
+        boolean wrong = a.key.equals("battery");
         int row = PuppetRules.pickRow(s.texts, appLabel);
         if (row >= 0 && stage == 0) {
             AccessibilityNodeInfo rowNode = s.textNodes.get(row);
             AccessibilityNodeInfo target = rowNode;
             for (int i = 0; target != null && !target.isClickable() && i < 6; i++) target = target.getParent();
             AccessibilityNodeInfo sw = target == null ? null : firstCheckable(target, 0);
-            if (sw != null && sw.isChecked()) {
+            if (sw != null && sw.isChecked() && !wrong) {
                 endTask("already on", true);
                 return;
             }
             // press the row itself, not a switch inside it: on a TV the row is what takes the click
             Puppet.line("  pressing the row for " + appLabel);
             press(target != null ? target : rowNode);
-            clickedAt = now;
+            clickedAt = progressAt = now;
             stage = sw != null ? 2 : 1;
             return;
         }
@@ -522,11 +542,11 @@ public final class PuppetService extends AccessibilityService {
         // On a page for this app alone (opened from its row, or by a screen made for one app) a lone switch is ours to flip.
         // Never on a list of apps: the first switch there belongs to some other app.
         boolean onOurPage = stage == 1 || s.checkable.size() == 1;
-        int off = onOurPage ? PuppetRules.pickSwitchOff(s.checkable, s.checked) : -1;
+        int off = onOurPage ? PuppetRules.pickSwitch(s.checkable, s.checked, wrong) : -1;
         if (off >= 0 && stage != 2) {
-            Puppet.line("  switching on the switch on this page");
+            Puppet.line("  pressing the switch on this page");
             press(s.checkNodes.get(off));
-            clickedAt = now;
+            clickedAt = progressAt = now;
             stage = 2;
         }
     }
@@ -536,8 +556,12 @@ public final class PuppetService extends AccessibilityService {
      * them, so press down (Android 13+); the scroll command is the fallback.
      */
     private void moveDown(Snap s) {
+        String list = s.texts.toString();
+        if (!list.equals(lastList)) progressAt = System.currentTimeMillis();
+        lastList = list;
         if (android.os.Build.VERSION.SDK_INT >= 33) {
-            for (int i = 0; i < 3; i++) main.postDelayed(() -> Newer.pressDown(this), i * 90L);
+            // fewer than a screenful, so no row goes by unseen
+            for (int i = 0; i < 5; i++) main.postDelayed(() -> Newer.pressDown(this), i * 60L);
         } else if (s.scrollable != null) {
             s.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
         }
@@ -554,6 +578,8 @@ public final class PuppetService extends AccessibilityService {
     }
 
     private void endTask(String result, boolean ok) {
+        if (ended) return;
+        ended = true;
         Accesses.Access a = queue.get(qi);
         Puppet.line(a.name + ": " + result);
         report.add((ok ? "✓ " : "✗ ") + a.name + (ok ? "" : " (" + result + ")"));

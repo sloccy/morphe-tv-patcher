@@ -46,6 +46,8 @@ public final class MainActivity extends Activity {
     private Prefs prefs;
     private AgentLog log;
     private Screen screen = Screen.HOME;
+    /** The first setup screen sent somebody to Android's settings: once the service is on, it does the rest and comes back. */
+    static volatile boolean settingUp;
     private LinearLayout page;
     private Discovery discovery;
     private final List<String> servers = new ArrayList<>();
@@ -109,6 +111,8 @@ public final class MainActivity extends Activity {
         super.onResume();
         checkLaunch();
         refreshLabels(); // a permission may have been granted on the screen we just came back from
+        if (!prefs.paired() && screen == Screen.PERMISSION && Accesses.missing(this).isEmpty()) showServer();
+        settingUp = false;
         ui.postDelayed(tick, 1000);
     }
 
@@ -116,6 +120,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         ui.removeCallbacks(tick);
+        settingUp = screen == Screen.PERMISSION && launching != null;
     }
 
     @Override
@@ -339,7 +344,7 @@ public final class MainActivity extends Activity {
 
     private void accessRow(Accesses.Access a) {
         row(() -> a.granted.test(this) ? "✓  " + a.name + "   — " + a.why
-                : a.name + "  (off)   — " + a.why + (a.path.isEmpty() ? "" : "\nIf it will not open, find it in: " + a.path), () -> openAccess(a));
+                : a.name + "  (off)   — " + a.why + (a.path.isEmpty() ? "" : "\nBy hand: " + a.path), () -> openAccess(a));
         if (a.key.equals("puppet")) puppetHelp();
     }
 
@@ -352,7 +357,7 @@ public final class MainActivity extends Activity {
             return "Android is blocking this switch (“restricted settings”) because TV Patcher was installed from a file. Try “Lift the restriction” below. "
                     + "Or, in Settings → Apps → TV Patcher, open the menu and choose “Allow restricted settings” (Android only shows it after you have tried the switch once).";
         }
-        return "Not on. If you switch it on and it turns itself off, press “Send the debug log” on the Logs screen: it records why. (Restricted settings: " + restricted + ".)";
+        return "Not on." + (prefs.paired() ? " If it turns itself off again, press “Send the debug log” on the Logs screen: it records why." : "");
     }
 
     private void puppetHelp() {
@@ -389,7 +394,7 @@ public final class MainActivity extends Activity {
             text("This TV is on Android " + Build.VERSION.RELEASE + ", which asks before every install and update. Switch on "
                     + "“Operate the TV for you” and TV Patcher presses those for you; without it, someone has to press Install.", 17, Ui.WARN, false);
         }
-        for (String k : new String[]{"puppet", "install", "usage", "battery"}) {
+        for (String k : Accesses.ESSENTIAL) {
             Accesses.Access a = Accesses.byKey(this, k);
             if (a != null) accessRow(a);
         }
@@ -424,52 +429,42 @@ public final class MainActivity extends Activity {
     // ---- setup wizard ----
 
     private void showPermission() {
-        screen(Screen.PERMISSION, "Set up TV Patcher", "Step 1 of 3 · Allow it to install apps");
-        text("TV Patcher installs the updated apps itself. Android asks you to allow that once: choose the button, switch "
-                + "“Allow from this source” on, then press Back.", 20, Ui.FG, false);
+        screen(Screen.PERMISSION, "Set up TV Patcher", "Step 1 of 3 · One switch");
+        text("Choose the first button, then TV Patcher at the end of the list, and switch it on. TV Patcher switches on the others "
+                + "itself and comes back here. From then on it updates your apps without asking you anything.", 20, Ui.FG, false);
         space(8);
         permissionRows();
         space(8);
-        button("Next", true, this::showServer);
-        focusFirst();
+        Button next = button("Next", true, this::showServer);
+        if (Accesses.missing(this).isEmpty()) next.requestFocus();
+        else focusFirst();
     }
 
     private void showServer() {
         screen(Screen.SERVER, "Set up TV Patcher", "Step 2 of 3 · Which server?");
-        text("Looking for TV Patcher on your network…", 18, Ui.MUTED, false);
+        text("TV Patcher servers on your network show up here:", 18, Ui.MUTED, false);
         serverList = Ui.column(this);
         page.addView(serverList);
-        renderServers();
-        startDiscovery();
         space(12);
         text("Or type its address, for example http://192.168.1.20:8093", 18, Ui.MUTED, false);
         serverField = field("http://192.168.1.20:8093", prefs.server());
         serverResult = text("", 18, Ui.MUTED, false);
-        button("Test connection", () -> test(serverField.getText().toString()));
-        button("Next: pair this TV", true, () -> {
-            String u = normalize(serverField.getText().toString());
-            if (u.isEmpty()) {
-                serverResult.setText("Choose or type the server's address first.");
-                serverResult.setTextColor(Ui.BAD);
-                return;
-            }
-            prefs.put("server", u);
-            stopDiscovery();
-            showPair();
-        });
+        Button next = button("Next", true, () -> connect(serverField.getText().toString()));
         button("Back", this::showPermission);
-        focusFirst();
+        startDiscovery();
+        next.requestFocus(); // not the field: that opens a keyboard over everything
     }
 
     private void renderServers() {
         if (serverList == null) return;
         serverList.removeAllViews();
         for (String s : servers) {
-            serverList.addView(Ui.button(this, "Found  " + s, true, () -> {
+            serverList.addView(Ui.button(this, "Use " + s, true, () -> {
                 serverField.setText(s);
-                test(s);
+                connect(s);
             }), Ui.gap(this, 10));
         }
+        if (!servers.isEmpty() && serverField.getText().length() == 0) serverList.getChildAt(0).requestFocus();
     }
 
     private void startDiscovery() {
@@ -499,34 +494,38 @@ public final class MainActivity extends Activity {
         return s;
     }
 
-    private void test(String raw) {
+    /** Goes on to pairing if TV Patcher answers at the address, and says what is wrong if it does not. */
+    private void connect(String raw) {
         final String url = normalize(raw);
+        if (url.isEmpty()) {
+            serverResult.setText("Choose or type the server's address first.");
+            serverResult.setTextColor(Ui.BAD);
+            return;
+        }
         serverResult.setTextColor(Ui.MUTED);
-        serverResult.setText("Testing " + url + " …");
+        serverResult.setText("Connecting to " + url + " …");
         new Thread(() -> {
-            String msg;
-            int color;
+            String msg = null;
             try {
                 Http.Reply r = Http.getJson(log, url + "/agent/ping", null);
                 JSONObject j = r.ok() ? new JSONObject(r.body) : null;
-                if (j != null && "tv-patcher".equals(j.optString("service"))) {
-                    msg = "✓ Reached TV Patcher " + j.optString("version");
-                    color = Ui.GOOD;
-                } else {
+                if (j == null || !"tv-patcher".equals(j.optString("service"))) {
                     msg = "Something answered (HTTP " + r.code + ") but it is not TV Patcher: " + Http.clip(r.body, 120);
-                    color = Ui.BAD;
                 }
             } catch (Exception e) {
                 msg = "Could not connect to " + url + ": " + e + ". Check the address and the port, and that the TV and the server are on the same network.";
-                color = Ui.BAD;
             }
             final String m = msg;
-            final int c = color;
             ui.post(() -> {
-                if (serverResult != null) {
+                if (screen != Screen.SERVER) return; // gone back in the meantime
+                if (m != null) {
                     serverResult.setText(m);
-                    serverResult.setTextColor(c);
+                    serverResult.setTextColor(Ui.BAD);
+                    return;
                 }
+                prefs.put("server", url);
+                stopDiscovery();
+                showPair();
             });
         }).start();
     }
@@ -545,12 +544,12 @@ public final class MainActivity extends Activity {
         codeCard.addView(hint);
         page.addView(codeCard, Ui.gap(this, 4));
         final TextView status = text("", 20, Ui.MUTED, false);
-        button("Start pairing", true, () -> startPairing(name.getText().toString().trim(), status, codeCard, code, hint));
+        Button start = button("Start pairing", true, () -> startPairing(name.getText().toString().trim(), status, codeCard, code, hint));
         button("Back", () -> {
             pairing = false;
             showServer();
         });
-        focusFirst();
+        start.requestFocus();
     }
 
     private void startPairing(final String name, final TextView status, final View codeCard, final TextView code, final TextView hint) {
@@ -599,6 +598,7 @@ public final class MainActivity extends Activity {
                         }
                         log.hide(prefs.token());
                         log.hide(prefs.telegramToken());
+                        prefs.putLong("paired_at", System.currentTimeMillis());
                         log.line("paired as " + prefs.get("device_id"));
                         pairing = false;
                         Scheduler.schedule(this, prefs);
@@ -826,6 +826,7 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < homeApps.getChildCount(); i++) {
                 if (homeApps.getChildAt(i).hasFocus()) focusedRow = i;
             }
+            boolean wasInList = focusedRow >= 0;
             homeApps.removeAllViews();
             try {
                 JSONArray raw = new JSONArray(items.isEmpty() ? "[]" : items);
@@ -848,13 +849,13 @@ public final class MainActivity extends Activity {
                     app.setOnClickListener(v -> reinstall(id, nm));
                     homeApps.addView(app);
                 }
-                if (sorted.isEmpty()) homeApps.addView(Ui.text(this, "No apps are assigned to this TV yet. Pick some on the TV Patcher page.", 18, Ui.MUTED, false));
+                if (sorted.isEmpty()) homeApps.addView(Ui.text(this, "No apps yet. Pick some on the TV Patcher page; they install here by themselves.", 18, Ui.MUTED, false));
             } catch (Exception ignored) { /* a bad cache just shows nothing */ }
             wireList();
             if (focusedRow >= 0 && focusedRow < homeApps.getChildCount() && homeApps.getChildAt(focusedRow).isFocusable()) {
                 homeApps.getChildAt(focusedRow).requestFocus();
-            } else if (focusedRow >= 0 && leftTarget() != null) {
-                leftTarget().requestFocus(); // the row it was on is gone: back to the buttons, never nowhere
+            } else if ((wasInList || homeApps.hasFocus()) && leftTarget() != null) {
+                leftTarget().requestFocus(); // the row it was on is gone, or Android put it on a new one: OK there would reinstall an app
             }
         }
     }

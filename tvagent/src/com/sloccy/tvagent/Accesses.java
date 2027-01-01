@@ -112,7 +112,7 @@ final class Accesses {
         l.add(new Access("hibernation", "Keep when unused", "stops Android pausing the app if nobody opens it for months",
                 DeviceFacts::hibernationExempt, "AutoRevoke|Hibernat|UnusedApp", false)
                 .path("Settings → Apps → Unused apps").nav("apps", "unused apps"));
-        l.add(new Access("overlay", "Display over other apps", "lets it show a confirmation on top of whatever is on screen",
+        l.add(new Access("overlay", "Display over other apps", "lets it answer Android's confirmation for a new app while TV Patcher is not open",
                 DeviceFacts::canDrawOverlays, "Overlay|DrawOverApps|SystemAlert", true)
                 .intent(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me))
                 .path("Settings → Apps → Special app access → Display over other apps").nav("apps", "special app access", "display over"));
@@ -127,6 +127,19 @@ final class Accesses {
         l.add(new Access("appinfo", "App info", "Android's own page for this app, where every other switch lives", x -> true,
                 "InstalledAppDetails|AppInfo", false)
                 .intent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me)));
+        return l;
+    }
+
+    /** What keeping the apps up to date without anybody's help takes. */
+    static final String[] ESSENTIAL = {"puppet", "install", "overlay", "usage", "battery"};
+
+    /** The essential accesses that are still off. */
+    static List<String> missing(Context c) {
+        List<String> l = new ArrayList<>();
+        for (String k : ESSENTIAL) {
+            Access a = byKey(c, k);
+            if (a != null && !a.granted.test(c)) l.add(k);
+        }
         return l;
     }
 

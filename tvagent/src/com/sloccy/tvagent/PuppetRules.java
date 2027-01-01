@@ -178,10 +178,10 @@ final class PuppetRules {
         return sdk >= 31;
     }
 
-    /** The first switch or checkbox that is off, or -1. */
-    static int pickSwitchOff(List<Boolean> checkable, List<Boolean> checked) {
+    /** The first switch or checkbox in the given state, or -1. */
+    static int pickSwitch(List<Boolean> checkable, List<Boolean> checked, boolean on) {
         for (int i = 0; i < checkable.size(); i++) {
-            if (checkable.get(i) && !checked.get(i)) return i;
+            if (checkable.get(i) && checked.get(i) == on) return i;
         }
         return -1;
     }

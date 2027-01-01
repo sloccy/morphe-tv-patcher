@@ -58,8 +58,9 @@ public class Main {
     p("tiny_label_does_not_match_everything", PuppetRules.pickButton(new PuppetRules.Expect("install", "", "a", 1000), 500, PI, L("Do you want to install a bank app?"), L("Install"), L("")));
     p("row", PuppetRules.pickRow(L("Chrome", "TV Patcher", "YouTube"), "tv patcher"));
     p("no_row", PuppetRules.pickRow(L("Chrome", "YouTube"), "TV Patcher"));
-    p("switch_off", PuppetRules.pickSwitchOff(Arrays.asList(false, true, true), Arrays.asList(false, true, false)));
-    p("no_switch_off", PuppetRules.pickSwitchOff(Arrays.asList(true, true), Arrays.asList(true, true)));
+    p("switch_off", PuppetRules.pickSwitch(Arrays.asList(false, true, true), Arrays.asList(false, true, false), false));
+    p("no_switch_off", PuppetRules.pickSwitch(Arrays.asList(true, true), Arrays.asList(true, true), false));
+    p("switch_on", PuppetRules.pickSwitch(Arrays.asList(true, true), Arrays.asList(false, true), true));
     p("battery_choice", PuppetRules.pickUnrestricted(L("Optimize", "Don’t optimize")));
     p("label_exact_wins", PuppetRules.pickLabel(L("Apps", "All apps", "Special app access"), "special app access"));
     p("label_contains", PuppetRules.pickLabel(L("Battery optimization", "Usage access"), "battery optimi"));
@@ -112,7 +113,7 @@ public class Main {
 		"update_named": "1", "other_app": "-1", "expired": "-1", "not_an_installer_window": "-1", "no_expectation": "-1",
 		"open_is_never_pressed": "-1", "play_protect_by_package": "1", "dont_install_is_never_pressed": "-1",
 		"uninstall_ok": "1", "uninstall_does_not_press_update": "-1", "positive_id_but_cancel_text": "-1",
-		"tiny_label_does_not_match_everything": "-1", "row": "1", "no_row": "-1", "switch_off": "2", "no_switch_off": "-1",
+		"tiny_label_does_not_match_everything": "-1", "row": "1", "no_row": "-1", "switch_off": "2", "no_switch_off": "-1", "switch_on": "1",
 		"battery_choice":   "1",
 		"label_exact_wins": "2", "label_contains": "0", "label_spelling": "0", "label_prefers_exact": "1", "label_none": "-1", "label_other_name": "1", "label_first_name_wins": "1",
 		"restricted_old_android": "not applicable", "restricted_allowed": "allowed", "restricted_ignored": "blocked",

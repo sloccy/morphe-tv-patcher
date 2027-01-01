@@ -26,11 +26,17 @@ final class Prefs {
     // ---- who we are and who we talk to ----
     String server() { return get("server"); }          // http://host:8093, no trailing slash
     String token() { return get("token"); }
+    /** Within an hour of being paired: whoever is setting the TV up is probably still there. */
+    boolean justPaired() {
+        long ago = System.currentTimeMillis() - getLong("paired_at", 0);
+        return ago >= 0 && ago < 60 * 60_000L;
+    }
+
     boolean paired() { return !token().isEmpty() && !server().isEmpty(); }
 
     void unpair() {
         sp.edit().remove("token").remove("device_id").remove("enroll_id").remove("enroll_secret")
-                .remove("enroll_code").remove("last_run_seq").remove("manifest_cache").apply();
+                .remove("enroll_code").remove("last_run_seq").remove("manifest_cache").remove("items_json").remove("paired_at").apply();
     }
 
     // ---- settings with a local override ----

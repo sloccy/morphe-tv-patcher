@@ -26,6 +26,10 @@ public final class CheckJob extends JobService {
                 Scheduler.now(this, Scheduler.RETRY, (5L << tries) * 60_000L);
             } else if (ok || prefs.getInt("server_fails", 0) == 0) {
                 prefs.putInt("retries", 0);
+                // a TV that was just paired gets its apps as soon as they are picked and built, not at the next period
+                boolean empty = prefs.get("items_json").length() < 3;
+                if (empty && prefs.justPaired()) Scheduler.now(this, Scheduler.RETRY, 60_000L);
+                else if (prefs.getInt("preparing", 0) > 0) Scheduler.now(this, Scheduler.RETRY, 10 * 60_000L);
             }
             Scheduler.armAlarm(this, prefs);
             jobFinished(p, false);
