@@ -41,7 +41,15 @@
   select { padding: 3px 6px; font-size: 13px; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: var(--muted); margin-right: 6px; }
-  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); } .dot.busy { background: var(--accent); }
+  .health { margin-top: 6px; font-weight: 600; font-size: 14px; }
+  .health.ok { color: var(--ok); } .health.bad { color: var(--bad); } .health.warn { color: var(--warn); } .health.busy { color: var(--accent); }
+  .reasons { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+  .reasons li, .reachline, .list li { overflow-wrap: anywhere; }
+  .fleet { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  .fleet a { color: inherit; text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; max-width: 100%; }
+  .fleet a:hover { background: var(--chip); }
+  @media (max-width: 480px) { main { padding: 10px; } .card { padding: 10px 12px; } button { min-height: 38px; } }
   .chip { background: var(--chip); border-radius: 999px; padding: 1px 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
   .chip.warn { color: var(--warn); }
   .banner { border-radius: 8px; padding: 8px 12px; margin-top: 16px; font-size: 14px; background: var(--bad-bg); color: var(--bad); }
@@ -383,20 +391,56 @@ function patchesFrom(dev) {
   return det("from:" + dev.id, false, false, { class: "sub-details" }, "Patches on this TV", h("ul", { class: "list" }, rows));
 }
 
-// The app on the TV: when it last checked in, what it said, and what needs somebody at the TV.
+// What the server makes of the TV: one verdict, with the reasons under it.
+function healthLine(dev) {
+  const hl = dev.health || { level: "ok", title: "" };
+  return h("div", {},
+    h("div", { class: "health " + hl.level }, hl.title),
+    (hl.reasons || []).length ? h("ul", { class: "reasons" }, hl.reasons.map(r => h("li", {}, r))) : null,
+    hl.back ? h("div", { class: "sub" }, "It was away and has been back since " + when(hl.back) + ".") : null);
+}
+
+// The app on the TV: when it last checked in, and what is useful to know about its checks.
 function agentLine(dev) {
   const a = dev.agent;
   if (!a) return null;
   const r = a.report || {};
-  const seen = a.last_seen ? "checked in " + when(a.last_seen) : "has not checked in yet";
-  const bad = r.result && r.result !== "ok";
-  const wanted = Object.keys(dev.wanted || {}).length;
-  const prep = dev.preparing ? " · building its apps: " + dev.preparing.done + " of " + dev.preparing.total + " done; they reach the TV together when all are ready" : "";
-  return h("div", { class: "reachline" + (bad ? " bad" : "") },
-    "TV app " + (a.version ? "v" + a.version + " " : "") + seen + (r.result ? " · " + (bad ? r.result : "all good") : "") +
-    (wanted ? " · " + plural(wanted, "app", "apps") + " queued or installed" : "") + prep +
-    (r.late_minutes ? " · checks are running " + Math.round(r.late_minutes / 60 * 10) / 10 + " h late (Android is deferring them" + (r.standby_bucket >= 40 ? ": the app is in its “rare” standby bucket" : "") + ")" : ""),
-    (r.pending || []).length ? h("ul", {}, r.pending.map(p => h("li", { class: "warn" }, p.reason))) : null);
+  const parts = [a.last_seen ? "last check-in " + when(a.last_seen) : "no check-in yet",
+    dev.updated ? "last update " + when(dev.updated) : "nothing installed yet"];
+  if (a.version) parts.push("TV app v" + a.version);
+  if (dev.preparing) parts.push("building its apps: " + dev.preparing.done + " of " + dev.preparing.total + " done; they reach the TV together when all are ready");
+  if (r.late_minutes) parts.push("checks are running " + Math.round(r.late_minutes / 60 * 10) / 10 + " h late (Android is deferring them" + (r.standby_bucket >= 40 ? ": the app is in its “rare” standby bucket" : "") + ")");
+  // what the TV says needs somebody, unless the verdict above says it already
+  const said = ((dev.health || {}).reasons || []).join("\n");
+  const more = (r.pending || []).map(p => p.reason).filter(t => !said.includes(t));
+  if (r.result && r.result !== "ok" && !said.includes(r.result) && !more.includes(r.result)) more.unshift(r.result);
+  return h("div", { class: "reachline" }, parts.join(" · "),
+    more.length ? h("ul", { class: "reasons" }, more.map(t => h("li", {}, t))) : null);
+}
+
+function historySection(dev) {
+  const all = dev.history || [];
+  if (!all.length) return null;
+  return det("hist:" + dev.id, false, false, { class: "sub-details" },
+    h("span", {}, h("strong", {}, "Installed: "), "last " + (all[0].name || all[0].package) + ", " + when(all[0].at)),
+    h("ul", { class: "list" }, all.map(e => h("li", {},
+      (e.name || e.package) + " " + (!e.from ? e.to + " (new)" : e.from === e.to ? e.to + " (new patches" + (e.patches ? " " + e.patches : "") + ")" : e.from + " → " + e.to),
+      h("span", { class: "sub" }, " · " + when(e.at))))));
+}
+
+// Every TV at a glance, the ones that need somebody first.
+const LEVELS = ["bad", "warn", "busy", "ok"];
+function fleetSection() {
+  const devs = server.devices || [];
+  if (!devs.length) return null;
+  const level = d => (d.health || {}).level || "ok";
+  const sorted = devs.slice().sort((a, b) => LEVELS.indexOf(level(a)) - LEVELS.indexOf(level(b)));
+  const n = l => devs.filter(d => level(d) === l).length;
+  const parts = [[n("bad"), n("bad") === 1 ? "needs attention" : "need attention"], [n("warn"), "worth a look"], [n("busy"), "updating or due"], [n("ok"), "up to date"]];
+  return h("section", { class: "card sec", id: "fleet", "aria-label": "All TVs" },
+    h("strong", {}, plural(devs.length, "TV", "TVs") + ": " + parts.filter(p => p[0]).map(p => p[0] + " " + p[1]).join(", ")),
+    h("div", { class: "fleet gap-top" }, sorted.map(d => h("a", { href: "#dev-" + d.id, title: (d.health || {}).title },
+      h("span", { class: "dot " + level(d) }), d.name, level(d) === "ok" ? null : h("span", { class: "sub" }, " " + ((d.health || {}).state || ""))))));
 }
 
 async function doSendLog(dev) {
@@ -516,7 +560,6 @@ function deviceCard(dev) {
   const sets = deviceSets(dev);
   const dirty = isDirty(dev);
   const last = dev.last || [];
-  const offline = last.some(r => !r.ok && !r.package);
   const failed = last.filter(r => !r.ok).length;
   const warnings = (server.warnings || []).filter(w => w.device === dev.name);
 
@@ -549,10 +592,11 @@ function deviceCard(dev) {
   const saving = busy.has("save-" + dev.id);
   return h("section", { class: "card", id: "dev-" + dev.id },
     h("div", { class: "row tight" },
-      h("strong", {}, h("span", { class: "dot " + (last.length ? (offline ? "bad" : "ok") : "") }), dev.name),
+      h("strong", {}, h("span", { class: "dot " + ((dev.health || {}).level || "") }), dev.name),
       h("span", { class: "sub" }, dev.host || "paired over the internet"), pairChip),
+    healthLine(dev),
     step ? h("div", { class: "stepline", role: "status" }, step + "…") : null,
-    agentLine(dev) || h("div", { class: "reachline bad" }, "TV Patcher is not on this TV yet. In the TV's web browser open tv.sloccy.com/d (or http://" + location.host + "/d), install it and open it; it pairs with this entry."),
+    agentLine(dev) || h("div", { class: "reachline" }, "In the TV's web browser open tv.sloccy.com/d (or http://" + location.host + "/d), install it and open it; it pairs with this entry."),
     h("div", { class: "row gap-top" },
       h("button", { id: "run-" + dev.id, disabled: busy.has("run-" + dev.id), title: dev.agent ? "Builds what is needed and tells the TV; it installs at its next check" : null, onclick: () => doRun(dev.id, dev.name) }, "Run now"),
       dev.agent ? h("button", { id: "slog-" + dev.id, disabled: busy.has("slog-" + dev.id), title: "The TV sends its debug log to Telegram and to this page at its next check", onclick: () => doSendLog(dev) }, "Ask for log") : null,
@@ -563,7 +607,7 @@ function deviceCard(dev) {
     msgLine(scope),
     details,
     wakeSection(dev),
-    det("apps:" + dev.id, true, dirty || saving, { class: "sub-details" }, appsSummary(dev),
+    det("apps:" + dev.id, !(dev.effective || []).length, dirty || saving, { class: "sub-details" }, appsSummary(dev),
       setChecks,
       h("div", { class: "sub gap-top" }, (server.sets || []).length ? "Extra apps for this TV only" : "Apps for this TV (create an app set to give the same apps to several TVs)"),
       grid,
@@ -577,6 +621,7 @@ function deviceCard(dev) {
         h("button", { id: "mkcancel-" + dev.id, onclick: () => { ui.mkset[dev.id] = false; render(); } }, "Cancel"),
         h("span", { class: "sub" }, "The apps ticked for this TV move into the new set.")) : null),
     patchesFrom(dev),
+    historySection(dev),
     last.length ? det("last:" + dev.id, failed > 0, false, { class: "sub-details" },
       h("span", {}, h("strong", {}, "Last run: "), failed ? plural(last.length - failed, "ok", "ok") + ", " + failed + " failed" : plural(last.length, "result", "results") + ", all ok"),
       h("ul", { class: "list" }, last.map(r => h("li", { class: r.ok ? "ok" : "bad" }, r.message, r.get ? getFile(dev, r) : null)))) : null,
@@ -1041,13 +1086,14 @@ async function doNotifyTest() {
 }
 
 function notifySection() {
-  const on = !!(server.notify && server.notify.configured);
+  const n = server.notify || {}, on = !!n.configured;
   return h("section", { class: "card sec" },
     h("div", { class: "row" },
       h("div", { class: "grow" },
         h("strong", {}, "Notifications"),
-        h("div", { class: "sub" }, on ? "Telegram is on. You get a message after runs that update an app or hit a problem."
-          : "Telegram is off. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID and restart to get messages after runs.")),
+        h("div", { class: "sub" }, on ? "Telegram is on. Silence means all is well: you get one message for a problem that does not solve itself" + (n.offline_days ? ", or for a TV that has not checked in for " + plural(n.offline_days, "day", "days") : "") + "."
+          : "Telegram is off. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID and restart to hear about problems."),
+        n.undelivered ? h("div", { class: "note-block error" }, plural(n.undelivered, "message is", "messages are") + " waiting because Telegram could not be reached (" + (n.error || "not tried yet") + "). They are sent when it can.") : null),
       on ? h("button", { id: "notifytest", disabled: busy.has("notify"), onclick: doNotifyTest }, busy.has("notify") ? "Sending…" : "Send test message") : null),
     msgLine("notify"));
 }
@@ -1060,6 +1106,7 @@ function build() {
     keystoreNotice(),
     gettingStarted(),
     waitingSection(),
+    fleetSection(),
     devicesSection(),
     setsSection(),
     patchesSection(),

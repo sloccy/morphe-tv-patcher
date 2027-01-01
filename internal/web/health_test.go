@@ -48,8 +48,10 @@ func TestHealthOfATV(t *testing.T) {
 		}, "updating", "busy", ""},
 		{"installed", nil, func(st *store.Store, _ *fakeBackend, id string) {
 			_ = st.SetDesiredBatch(id, map[string]store.Desired{pkg: {Package: pkg, ContentID: "1:b", APKVersion: "2"}})
-			_ = st.RecordInstall(id, pkg, "Netflix", store.Install{APKVersion: "2", ContentID: "1:b", InstalledAt: ago(time.Hour)})
+			_ = st.RecordInstall(id, pkg, "Netflix", store.Install{APKVersion: "13.0.1 build 25028", ContentID: "1:b", InstalledAt: ago(time.Hour)})
 		}, "healthy", "ok", ""},
+		{"not built yet", nil, func(st *store.Store, _ *fakeBackend, id string) { _ = st.RemoveInstall(id, pkg) }, "planned", "busy", ""},
+		{"no apps", nil, func(st *store.Store, _ *fakeBackend, id string) { _ = st.SetApps(id, nil) }, "empty", "warn", ""},
 		{"the server is building", nil, func(st *store.Store, _ *fakeBackend, id string) {
 			st.SetPreparing(id, store.Prep{Total: 2})
 		}, "updating", "busy", ""},
@@ -72,6 +74,7 @@ func TestHealthOfATV(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = s.Store.SetApps(d.ID, []store.AppChoice{{Package: pkg, Source: defSrc}})
+			_ = s.Store.SetInstall(d.ID, pkg, store.Install{APKVersion: "13.0.1 build 25028", ContentID: "1:a", InstalledAt: ago(48 * time.Hour)})
 			_ = s.Store.UpdateAgent(d.ID, func(a *store.Agent) {
 				a.LastSeen, a.Report = ago(10*time.Minute), &store.AgentReport{Result: "ok"}
 				if c.agent != nil {

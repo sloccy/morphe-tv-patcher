@@ -13,7 +13,7 @@ import (
 // health is the one answer to "is this TV all right?". It is worked out here and not in the page, from
 // the same records the Telegram alerts use, so the two cannot disagree.
 type health struct {
-	State string `json:"state"` // unpaired | new | offline | failed | waiting | overdue | retrying | updating | healthy
+	State string `json:"state"` // unpaired | new | offline | failed | waiting | overdue | retrying | updating | planned | empty | healthy
 	// Level is how much it matters: bad (somebody has to do something), warn (worth a look), busy, ok.
 	Level string `json:"level"`
 	Title string `json:"title"`
@@ -114,6 +114,16 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 			waiting++
 		}
 	}
+	planned := 0 // what the next run changes
+	for pkg, p := range row.Plan {
+		if p.Kind == "blocked" {
+			pending++
+			h.Reasons = append(h.Reasons, fmt.Sprintf("%s: the TV has %s, newer than %s, and uninstalling is turned off for it", name(pkg), p.From, p.Target))
+		} else if p.Kind != "current" {
+			planned++
+		}
+	}
+	slices.Sort(h.Reasons)
 	switch {
 	case a.SilentAlerted || (known && gone >= offline):
 		return set("offline", "bad", "Offline: no check-in for "+span(gone))
@@ -131,6 +141,10 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		return set("updating", "busy", "The server is building its apps")
 	case waiting > 0:
 		return set("updating", "busy", plural(waiting, "update")+" for the TV to install")
+	case len(row.Effective) == 0:
+		return set("empty", "warn", "No apps chosen for it yet")
+	case planned > 0:
+		return set("planned", "busy", plural(planned, "app")+" to build at the next run")
 	}
 	return set("healthy", "ok", "Everything is up to date")
 }
