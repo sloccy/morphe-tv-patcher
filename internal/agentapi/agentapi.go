@@ -138,21 +138,27 @@ func (s *Server) authed(h func(http.ResponseWriter, *http.Request, store.Agent))
 			fail(w, http.StatusUnauthorized, "unknown or revoked token: pair this TV again")
 			return
 		}
-		a = s.seen(r.Context(), a)
+		a = s.seen(a)
 		h(w, r, a)
 	}
 }
 
-// seen records a check-in and, if the TV had been reported silent, says it is back.
-func (s *Server) seen(ctx context.Context, a store.Agent) store.Agent {
-	back := a.SilentAlerted
+// seen records a check-in and silently clears an outstanding silence alert.
+func (s *Server) seen(a store.Agent) store.Agent {
+	now := s.now()
+	last, err := time.Parse(time.RFC3339, firstNonEmpty(a.LastSeen, a.EnrolledAt))
+	reconnect := a.SilentAlerted || (err == nil && now.Sub(last) >= store.ReconnectGap)
+	stamp := now.Format(time.RFC3339)
 	_ = s.Store.UpdateAgent(a.DeviceID, func(x *store.Agent) {
-		x.LastSeen, x.SilentAlerted = s.now().Format(time.RFC3339), false
+		x.LastSeen, x.SilentAlerted = stamp, false
+		if reconnect && x.ReconnectedAt == "" {
+			x.ReconnectedAt = stamp
+		}
 	})
-	if back && s.Notify != nil {
-		s.Notify(ctx, "TV Patcher: "+s.deviceName(a.DeviceID)+" is checking in again")
+	a.LastSeen, a.SilentAlerted = stamp, false
+	if reconnect && a.ReconnectedAt == "" {
+		a.ReconnectedAt = stamp
 	}
-	a.LastSeen, a.SilentAlerted = s.now().Format(time.RFC3339), false
 	return a
 }
 

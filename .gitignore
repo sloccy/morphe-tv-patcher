@@ -10,3 +10,6 @@ tvagent/out/
 
 # Signing keys are repository secrets, never committed
 *.p12
+
+# Repo-local toolchains, SDKs, caches, keys, and data
+/.local/

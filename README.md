@@ -8,7 +8,7 @@ on your Google TVs. A small web page lets you add devices and tick apps; a sched
 2. get that exact Android TV bundle (your drop folder, the cache, APKMirror, APKMirror through
    FlareSolverr) and verify it;
 3. patch it once with the Morphe CLI for the TV's CPU;
-4. hand it to every device that needs it (the **TV app** downloads and installs it itself), and tell you on Telegram (the TV sends that message). A new patches
+4. hand it to every device that needs it (the **TV app** downloads and installs it itself); successful installs stay in the TV's log and page and do not send Telegram messages. A new patches
    release that does not change a given app is noticed and that app is not re-installed at all. The TV app leaves a TV alone while something is playing on it and tries again later;
    **Run now** always installs. After a successful update the older versions' downloads and patched files are deleted.
    If the patches ever
@@ -104,13 +104,7 @@ for an app installed by Morphe Manager) is removed this way, which logs you out 
 "next update after ..." on the TV and the page. **Run now** and **Check now** ignore the wait, and an app that is not
 installed yet never waits.
 
-**Telegram comes from the TV, and says one thing.** The server gives each TV the bot token and chat id when you approve it.
-When a whole set of updates is installed the TV sends **one** message listing it. Nothing else is sent by itself:
-not a confirmation that is waiting, not each app, not a failure (problems are on the TV's Status screen, in the log and on the
-page). The debug log, with the TV's model, Android version, network, free space, every request and Android's own answer to each
-install, is sent when you ask for it. **Ask for log** on a TV's card (or **Send the debug log** under Logs on the TV) sends one on
-demand; **View log** shows the last one on this page. The bot token is stored on the TV in the app's
-private storage; use a bot made for this if that matters to you.
+**Telegram notification policy.** Successful APK installations do not send Telegram messages. The TV app leaves them in its Status screen and log; problems stay there too, and a debug log is sent only when you ask for it. The server sends problem messages and one offline alert after `AGENT_ALERT_AFTER` (default **168 hours**). Reconnecting silently clears an offline alert: there is no repeated daily message and no recovery message. A separate stale-update alert pauses after a 24-hour check-in gap and restarts its wait on reconnect, so it does not compete with the offline alert. The server gives each TV the bot token and chat id when you approve it; the token is stored in the app's private storage.
 
 **On the TV.** Status (what is installed, what was wanted, the last check), **Check now**,
 Settings (check interval, install while playing, Telegram on/off/test/own bot, permissions, server,
@@ -409,7 +403,7 @@ and an app its patch repository stops supporting is reported once after 3 cycles
 | `APKMIRROR_COOLDOWN` | `5m` | first pause after APKMirror pushes back (doubles, up to 1h) |
 | `AGENT_INTERVAL` | `1h` | how often the TV app asks the server for work (min 15m; the TV can override it) |
 | `AGENT_UPDATE_COOLDOWN` | `24h` | a TV takes a new set of app updates at most this often, so a source that releases daily does not keep restarting its apps (`0` = none; Run now and Check now ignore it) |
-| `AGENT_ALERT_AFTER` | `26h` | a TV running the app that has not checked in for this long gets a message (`0` = never) |
+| `AGENT_ALERT_AFTER` | `168h` | one message after this long without a check-in; reconnecting clears it silently (`0` = never) |
 | `AGENT_STALE_AFTER` | `168h` | a TV that has been told to take an update and has not installed it for this long gets one message (`0` = never) |
 | `TVAGENT_APK` | `/opt/tvagent/tvagent.apk` | the TV app the image carries, served at `/agent.apk` |
 | `PATCHES_REPO` / `PATCHES_PRERELEASE` | `ajstrick81/morphe-androidtv-patches` / `false` | seeds the patch sources on the first run only |

@@ -34,7 +34,10 @@ type Agent struct {
 	SendLog bool `json:"send_log,omitempty"`
 	// SilentAlerted is set once the "has not checked in" message went out, and cleared by the next
 	// check-in (which says it is back), so one outage is one message.
-	SilentAlerted bool         `json:"silent_alerted,omitempty"`
+	SilentAlerted bool `json:"silent_alerted,omitempty"`
+	// ReconnectedAt marks a check-in after a long gap. The runner uses it once to restart stale-update
+	// clocks, then clears it; see ReconnectGap.
+	ReconnectedAt string       `json:"reconnected_at,omitempty"`
 	Report        *AgentReport `json:"report,omitempty"`
 }
 
@@ -121,6 +124,10 @@ type agentFile struct {
 	Agents  map[string]*Agent   `json:"agents"`
 	Desired map[string]*Desired `json:"desired"` // "<device id>/<package>"
 }
+
+// ReconnectGap is how long a TV can be away before its stale-update wait starts over on return.
+// The agent API records the reconnect and the runner consumes it once.
+const ReconnectGap = 24 * time.Hour
 
 // enrollTTL is how long an unapproved enrollment is kept.
 const enrollTTL = 15 * time.Minute

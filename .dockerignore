@@ -5,3 +5,4 @@
 .dockerignore
 internal/**/testdata
 **/*_test.go
+/.local/

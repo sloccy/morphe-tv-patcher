@@ -117,8 +117,8 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if c.AgentInterval, err = time.ParseDuration(def("AGENT_INTERVAL", "1h")); err != nil || c.AgentInterval < 15*time.Minute {
 		return c, fmt.Errorf("AGENT_INTERVAL must be a duration of at least 15m (e.g. 1h): %q", getenv("AGENT_INTERVAL"))
 	}
-	if c.AgentAlertAfter, err = time.ParseDuration(def("AGENT_ALERT_AFTER", "26h")); err != nil || c.AgentAlertAfter < 0 {
-		return c, fmt.Errorf("AGENT_ALERT_AFTER must be 0 (never) or a duration (e.g. 26h): %q", getenv("AGENT_ALERT_AFTER"))
+	if c.AgentAlertAfter, err = time.ParseDuration(def("AGENT_ALERT_AFTER", "168h")); err != nil || c.AgentAlertAfter < 0 {
+		return c, fmt.Errorf("AGENT_ALERT_AFTER must be 0 (never) or a duration (e.g. 168h): %q", getenv("AGENT_ALERT_AFTER"))
 	}
 	if c.AgentUpdateCooldown, err = time.ParseDuration(def("AGENT_UPDATE_COOLDOWN", "24h")); err != nil || c.AgentUpdateCooldown < 0 {
 		return c, fmt.Errorf("AGENT_UPDATE_COOLDOWN must be 0 (none) or a duration (e.g. 24h): %q", getenv("AGENT_UPDATE_COOLDOWN"))

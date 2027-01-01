@@ -795,9 +795,15 @@ func (r *Runner) stale() []Result {
 	}
 	var out []Result
 	for _, d := range r.Store.Settings().Devices {
-		if a, ok := r.Store.Agent(d.ID); !ok || a.SilentAlerted {
+		agent, ok := r.Store.Agent(d.ID)
+		if !ok || agent.SilentAlerted {
 			continue // a TV that is not checking in has its own message
 		}
+		now := r.Now()
+		if last, ok := lastAgentSeen(agent); ok && now.Sub(last) >= store.ReconnectGap {
+			continue // while the TV is away, the offline policy owns notifications
+		}
+		reset := agent.ReconnectedAt != ""
 		for pkg, w := range r.Store.Desired(d.ID) {
 			k := staleKey(d.ID, pkg)
 			if in, ok := r.Store.Install(d.ID, pkg); ok && in.ContentID == w.ContentID {
@@ -807,6 +813,12 @@ func (r *Runner) stale() []Result {
 			now := r.Now()
 			alert := false
 			_ = r.Store.UpdateApp(k, func(a *store.AppState) {
+				if reset {
+					// A reconnect starts a new waiting period; do not alert for the old one immediately.
+					a.FetchFailures, a.LastFetchError, a.LastFetchAlert = 0, "", 0
+					a.FirstFailure = now.Unix()
+					return
+				}
 				if a.FirstFailure == 0 {
 					a.FirstFailure = now.Unix()
 				}
@@ -824,8 +836,23 @@ func (r *Runner) stale() []Result {
 				out = append(out, Result{Device: d.Name, Package: pkg, Name: name, Alert: true, Short: msg, Message: msg + ". Its card on the page shows what the TV last said."})
 			}
 		}
+		if reset {
+			_ = r.Store.UpdateAgent(d.ID, func(a *store.Agent) { a.ReconnectedAt = "" })
+		}
 	}
 	return out
+}
+
+// lastAgentSeen returns the last check-in, or the enrollment time before the first check-in.
+func lastAgentSeen(a store.Agent) (time.Time, bool) {
+	for _, value := range []string{a.LastSeen, a.EnrolledAt} {
+		if value == "" {
+			continue
+		}
+		last, err := time.Parse(time.RFC3339, value)
+		return last, err == nil
+	}
+	return time.Time{}, false
 }
 
 func staleKey(deviceID, pkg string) string { return "stale:" + deviceID + "/" + pkg }

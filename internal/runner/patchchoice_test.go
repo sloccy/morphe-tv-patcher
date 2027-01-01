@@ -363,7 +363,13 @@ func TestAppsOfARemovedSourceStillInASetFailCleanly(t *testing.T) {
 func TestAnUpdateATVSitsOnIsReportedOnce(t *testing.T) {
 	rg := newRig(t)
 	rg.r.Cfg.AgentStaleAfter = 7 * day
-	rg.device(t, "TV", "10.0.0.8", prime)
+	d := rg.device(t, "TV", "10.0.0.8", prime)
+	checkIn := func() {
+		_ = rg.st.UpdateAgent(d.ID, func(a *store.Agent) {
+			a.LastSeen = rg.now.Format(time.RFC3339)
+			a.ReconnectedAt = ""
+		})
+	}
 	rg.r.Run(context.Background(), Options{}) // publishes
 	rg.r.Run(context.Background(), Options{}) // first sees it waiting
 	rg.now = rg.now.Add(6 * day)
@@ -372,6 +378,7 @@ func TestAnUpdateATVSitsOnIsReportedOnce(t *testing.T) {
 		t.Fatalf("too early: %v", rg.notes)
 	}
 	rg.now = rg.now.Add(2 * day)
+	checkIn() // this TV is online and checking in; only the update is pending
 	rg.r.Run(context.Background(), Options{})
 	if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "waiting for over 7 days") {
 		t.Fatalf("notes %v", rg.notes)
@@ -383,6 +390,7 @@ func TestAnUpdateATVSitsOnIsReportedOnce(t *testing.T) {
 	}
 	// it catches up, and a later update starts a new clock
 	rg.tvTakes()
+	checkIn() // the TV is online again and catches up
 	rg.r.Run(context.Background(), Options{})
 	rg.dex = "another"
 	rg.choiceAPKs()
@@ -391,9 +399,49 @@ func TestAnUpdateATVSitsOnIsReportedOnce(t *testing.T) {
 	rg.r.Run(context.Background(), Options{})
 	rg.r.Run(context.Background(), Options{})
 	rg.now = rg.now.Add(8 * day)
+	checkIn() // the later update is still pending on an online TV
 	rg.r.Run(context.Background(), Options{})
 	if len(rg.notes) != 2 {
 		t.Fatalf("a second long wait was not reported: %v", rg.notes)
+	}
+}
+
+func TestStaleAlertPausesWhileOfflineAndRestartsOnReconnect(t *testing.T) {
+	rg := newRig(t)
+	rg.r.Cfg.AgentStaleAfter = 7 * day
+	d := rg.device(t, "TV", "10.0.0.8", prime)
+	rg.r.Run(context.Background(), Options{}) // publish
+	rg.r.Run(context.Background(), Options{}) // start the waiting clock
+	checkIn := func() {
+		_ = rg.st.UpdateAgent(d.ID, func(a *store.Agent) {
+			a.LastSeen = rg.now.Format(time.RFC3339)
+			a.ReconnectedAt = ""
+		})
+	}
+	checkIn()
+	rg.now = rg.now.Add(6 * day)
+	checkIn()                    // the TV was online for the first six days
+	rg.now = rg.now.Add(2 * day) // then away for two days; the total wait is now eight days
+	rg.r.Run(context.Background(), Options{})
+	rg.r.Run(context.Background(), Options{}) // the same offline condition must not produce another alert
+	if len(rg.notes) != 0 {
+		t.Fatalf("stale alert while the TV is offline: %v", rg.notes)
+	}
+	// A real check-in records this marker; the runner must consume it once and restart each wait.
+	_ = rg.st.UpdateAgent(d.ID, func(a *store.Agent) {
+		a.LastSeen = rg.now.Format(time.RFC3339)
+		a.ReconnectedAt = rg.now.Format(time.RFC3339)
+	})
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 0 {
+		t.Fatalf("stale alert immediately after reconnect: %v", rg.notes)
+	}
+	// After a new week of recent check-ins, the new wait may alert once.
+	rg.now = rg.now.Add(8 * day)
+	checkIn()
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "waiting for over 7 days") {
+		t.Fatalf("new waiting clock did not alert once: %v", rg.notes)
 	}
 }
 

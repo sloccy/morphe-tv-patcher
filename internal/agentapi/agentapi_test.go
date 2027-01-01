@@ -248,21 +248,31 @@ func TestLogUploadAndSendLogFlag(t *testing.T) {
 	}
 }
 
-func TestSilenceAlertsOnceAndSaysWhenBack(t *testing.T) {
+func TestSilencePolicyAlertsOnceWithoutRecoveryMessages(t *testing.T) {
 	r := newRig(t)
 	var said []string
-	r.srv.AlertAfter = 26 * time.Hour
+	r.srv.AlertAfter = 168 * time.Hour
 	r.srv.Notify = func(_ context.Context, s string) { said = append(said, s) }
-	_, tok := r.pair()
-	r.now = r.now.Add(27 * time.Hour)
+	dev, tok := r.pair()
+	r.now = r.now.Add(169 * time.Hour)
 	r.srv.CheckSilence(context.Background())
 	r.srv.CheckSilence(context.Background())
 	if len(said) != 1 || !strings.Contains(said[0], "has not checked in") {
 		t.Fatalf("messages = %q", said)
 	}
 	r.do("GET", "/agent/manifest", tok, nil)
-	if len(said) != 2 || !strings.Contains(said[1], "checking in again") {
-		t.Fatalf("messages = %q", said)
+	if len(said) != 1 {
+		t.Fatalf("recovery must be silent, messages = %q", said)
+	}
+	agent, ok := r.st.Agent(dev.ID)
+	if !ok || agent.ReconnectedAt == "" {
+		t.Fatal("reconnect did not record the stale-clock reset")
+	}
+	// A later offline period is a new condition and may alert once again.
+	r.now = r.now.Add(169 * time.Hour)
+	r.srv.CheckSilence(context.Background())
+	if len(said) != 2 || strings.Contains(said[1], "checking in again") || !strings.Contains(said[1], "has not checked in") {
+		t.Fatalf("messages after a new offline period = %q", said)
 	}
 }
 

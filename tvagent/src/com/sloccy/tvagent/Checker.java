@@ -22,11 +22,12 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * One check: ask the server what this TV should have, install what differs, report back, and say
- * on Telegram what went wrong (with the whole log) or what was installed.
+ * One check: ask the server what this TV should have, install what differs, report back, and keep
+ * the outcome in the log. Successful installs do not send Telegram messages; a debug log is sent
+ * only when someone asks for it.
  *
- * Everything a person would need to diagnose a failure is written to {@link AgentLog}, and the
- * log of a failed check is what goes to Telegram.
+ * Everything a person would need to diagnose a failure is written to {@link AgentLog}. Problems stay
+ * in that log and on the Status screen; a debug log is sent only when someone asks for it.
  */
 final class Checker {
     static final String SELF = "com.sloccy.tvagent";
@@ -375,7 +376,7 @@ final class Checker {
     private void finish(boolean ok) {
         if (ok) prefs.putLong("last_ok_at", System.currentTimeMillis());
         prefs.put("last_result", ok ? "ok" : (problems.isEmpty() ? prefs.get("last_result") : problems.get(0).summary));
-        notifyOutcome();
+        logOutcome();
         log.line("=== check finished: " + (ok ? "ok" : "PROBLEMS: " + problems.size()));
     }
 
@@ -704,8 +705,7 @@ final class Checker {
         if (sameVersion) line = name + " " + version + (patchesTag.isEmpty() ? ", rebuilt" : ", new patches " + patchesTag);
         else line = name + " " + (before == null || before.versionName.isEmpty() ? "" : from + " → ") + version;
         installed.add(line);
-        String b = prefs.get("batch_installed");
-        prefs.put("batch_installed", b.isEmpty() ? line : b + "\n" + line); // kept until the whole set is in, then said once
+        // The install stays in the item list and log; successful installs do not send Telegram messages.
     }
 
     private void addPending(String pkg, String ip, String name, String kind, String why) throws Exception {
@@ -780,8 +780,7 @@ final class Checker {
                 }
             }
             JSONObject settings = new JSONObject().put("interval_minutes", prefs.intervalMinutes())
-                    .put("install_while_playing", prefs.installWhilePlaying()).put("telegram", prefs.telegramConfigured())
-                    .put("notify_success", prefs.notifySuccess());
+                    .put("install_while_playing", prefs.installWhilePlaying()).put("telegram", prefs.telegramConfigured());
             JSONObject body = new JSONObject().put("agent_version", DeviceFacts.ownVersionCode(ctx))
                     .put("name", DeviceFacts.name(ctx)).put("model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
                     .put("android", android.os.Build.VERSION.RELEASE).put("sdk", android.os.Build.VERSION.SDK_INT)
@@ -852,26 +851,10 @@ final class Checker {
         return n.isEmpty() ? DeviceFacts.name(ctx) : n;
     }
 
-    /**
-     * What to say once a check is over: one message when a whole set of updates is in, and nothing else. Problems, apps waiting
-     * for a confirmation and recoveries are never sent on their own (they are in the log, on the TV and on the server's page);
-     * a debug log is sent only when someone asks for it.
-     */
-    private void notifyOutcome() {
-        for (Problem p : problems) log.line("not sent to Telegram (only a finished set of updates is): " + p.summary);
-        String batch = prefs.get("batch_installed");
-        if (batch.isEmpty()) return;
-        for (int i = 0; i < items.length(); i++) {
-            String st = items.optJSONObject(i) == null ? "" : items.optJSONObject(i).optString("state");
-            if (st.equals("deferred") || st.equals("pending")) {
-                log.line("some apps of this set are still waiting: the message about the updates is held until they are in");
-                return;
-            }
-        }
-        prefs.remove("batch_installed");
-        if (!prefs.notifySuccess() || !tg.ready()) return;
-        String err = tg.message(tvName() + ": updated " + batch.replace("\n", ", "));
-        if (err != null) log.line("could not send the message about the updates: " + err);
+    /** Keep successful installs and problems in the log; only an explicitly requested debug log is sent. */
+    private void logOutcome() {
+        for (Problem p : problems) log.line("not sent to Telegram: " + p.summary);
+        prefs.remove("batch_installed"); // clear a batch left by an older app version
     }
 
     private static String safe(String s) { return s.replaceAll("[^A-Za-z0-9._-]", "_"); }

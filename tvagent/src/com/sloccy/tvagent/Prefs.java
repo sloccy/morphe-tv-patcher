@@ -56,7 +56,6 @@ final class Prefs {
     }
 
     boolean telegramOn() { return getInt("telegram_off", 0) == 0; }
-    boolean notifySuccess() { return getInt("notify_success_off", 0) == 0; }
 
     String telegramToken() {
         String mine = get("tg_token_override");
