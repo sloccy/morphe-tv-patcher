@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -211,6 +212,22 @@ func TestPatchInfoFromJSONAndCLIAgree(t *testing.T) {
 		}
 	}
 	_ = universal
+}
+
+func TestAPatchKnowsTheVersionsItIsFor(t *testing.T) {
+	perPkg, _ := ParsePatchInfo([]byte("Name: Old\nEnabled: true\nCompatible packages:\n\tPackage name: a.b\n\tCompatible versions:\n\t\t1.0\n\t\t1.1\n\tPackage name: c.d\n\n" +
+		"Name: New\nCompatible packages:\n\tPackage name: a.b\n\tCompatible versions:\n\t\t2.0\n"))
+	ab := perPkg["a.b"]
+	if len(ab) != 2 || !slices.Equal(ab[0].Versions, []string{"1.0", "1.1"}) || !slices.Equal(ab[1].Versions, []string{"2.0"}) || perPkg["c.d"][0].Versions != nil {
+		t.Errorf("%+v", perPkg)
+	}
+	l, err := ParseList([]byte(`{"patches":[{"name":"Old","compatibility":[{"packageName":"a.b","targets":[{"version":"1.0"}]}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := l.App("a.b"); !slices.Equal(a.Patches[0].Versions, []string{"1.0"}) {
+		t.Errorf("%+v", a)
+	}
 }
 
 func TestPatchInfoKeepsUniversalPatchesApart(t *testing.T) {

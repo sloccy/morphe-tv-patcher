@@ -43,6 +43,7 @@ func ParsePatchInfo(out []byte) (perPkg map[string][]Patch, universal []Patch) {
 	perPkg = map[string][]Patch{}
 	var cur *Patch
 	var pkgs []string
+	var vers [][]string // for each of pkgs
 	flush := func() {
 		if cur == nil || cur.Name == "" {
 			return
@@ -50,8 +51,10 @@ func ParsePatchInfo(out []byte) (perPkg map[string][]Patch, universal []Patch) {
 		if len(pkgs) == 0 {
 			universal = appendPatch(universal, *cur)
 		}
-		for _, pkg := range pkgs {
-			perPkg[pkg] = appendPatch(perPkg[pkg], *cur)
+		for i, pkg := range pkgs {
+			p := *cur
+			p.Versions = vers[i]
+			perPkg[pkg] = appendPatch(perPkg[pkg], p)
 		}
 	}
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -59,7 +62,7 @@ func ParsePatchInfo(out []byte) (perPkg map[string][]Patch, universal []Patch) {
 		switch {
 		case strings.HasPrefix(line, "Name: "):
 			flush()
-			cur, pkgs = &Patch{Name: strings.TrimSpace(strings.TrimPrefix(line, "Name: "))}, make([]string, 0, 1)
+			cur, pkgs, vers = &Patch{Name: strings.TrimSpace(strings.TrimPrefix(line, "Name: "))}, make([]string, 0, 1), nil
 		case cur == nil:
 		case strings.HasPrefix(line, "Description: "):
 			cur.Description = strings.TrimSpace(strings.TrimPrefix(line, "Description: "))
@@ -67,6 +70,11 @@ func ParsePatchInfo(out []byte) (perPkg map[string][]Patch, universal []Patch) {
 			cur.Default = strings.TrimSpace(strings.TrimPrefix(line, "Enabled: ")) == "true"
 		case strings.HasPrefix(line, "\tPackage name: "):
 			pkgs = append(pkgs, strings.TrimSpace(strings.TrimPrefix(line, "\tPackage name: ")))
+			vers = append(vers, nil)
+		case strings.HasPrefix(line, "\t\t") && len(pkgs) > 0:
+			if v := strings.TrimSpace(line); v != "" {
+				vers[len(vers)-1] = append(vers[len(vers)-1], v)
+			}
 		}
 	}
 	flush()

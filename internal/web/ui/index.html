@@ -703,9 +703,12 @@ function mergeByName(lists) {
 function patchList(app, srcId) {
   const srcs = srcId ? app.sources.filter(s => s.id === srcId) : app.sources;
   const own = mergeByName(srcs.map(s => s.patches));
+  // a patch for other versions than the one that is built: Morphe leaves it out, ticked or not
+  const fits = (s, p) => !(p.versions || []).length || p.versions.includes(s.target);
+  const unfit = new Set(own.map(p => p.name).filter(n => !srcs.some(s => (s.patches || []).some(p => p.name === n && fits(s, p)))));
   const univ = mergeByName(srcId ? [(server.universal || {})[srcId]] : Object.values(server.universal || {}));
   const names = new Set(own.map(p => p.name));
-  return { own, all: own.concat(univ.filter(p => !names.has(p.name))) };
+  return { own, unfit, all: own.concat(univ.filter(p => !names.has(p.name))) };
 }
 const noChoice = { enable: [], disable: [] };
 const defaultChoice = pkg => (server.patch_choice || {})[pkg] || noChoice;
@@ -729,7 +732,7 @@ function firstSeen(app, srcId, name) {
 }
 // saved is the choice as it is on the server, which is what "new" and "by default now" are measured against.
 function patchChecklist(prefix, app, srcId, saved, checked, onChange) {
-  const { own, all } = patchList(app, srcId);
+  const { own, all, unfit } = patchList(app, srcId);
   if (!all.length) return h("div", { class: "sub gap-top" }, "This patch source does not list any patches for " + app.name + ".");
   const badges = p => {
     const out = [];
@@ -755,7 +758,9 @@ function patchChecklist(prefix, app, srcId, saved, checked, onChange) {
   const gone = [...(saved.enable || []), ...(saved.disable || [])].filter(n => !names.has(n));
   const univ = all.slice(own.length);
   return [
-    h("div", { class: "apps" }, own.map(row)),
+    h("div", { class: "apps" }, own.filter(p => !unfit.has(p.name)).map(row)),
+    unfit.size ? det(prefix + ":unfit", false, false, { class: "sub-details" },
+      "Not used: made for other versions of " + app.name + " (" + unfit.size + ")", h("div", { class: "apps" }, own.filter(p => unfit.has(p.name)).map(row))) : null,
     univ.length ? det(prefix + ":univ", false, univ.some(p => checked.has(p.name)), { class: "sub-details" },
       "Patches for any app (" + univ.length + ")", h("div", { class: "apps" }, univ.map(row))) : null,
     gone.length ? h("div", { class: "sub gap-top" }, gone.length === 1 ? "1 patch you had changed no longer exists (hidden)." : gone.length + " patches you had changed no longer exist (hidden).") : null,

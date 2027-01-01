@@ -17,6 +17,9 @@ type Patch struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Default     bool   `json:"default"` // applied when the app's patch choice is left alone
+	// Versions are the versions of the app this patch is for; none means any. Morphe leaves a patch
+	// that does not fit out without calling it a failure, so the page says it beforehand.
+	Versions []string `json:"versions,omitempty"`
 }
 
 // App is one app the patch bundle supports.
@@ -238,7 +241,8 @@ func ParseList(data []byte) (*List, error) {
 			if len(perPkg) == 0 {
 				universal = appendPatch(universal, info)
 			}
-			for pkg := range perPkg {
+			for pkg, vs := range perPkg {
+				info.Versions = vs
 				perPkgPatches[pkg] = appendPatch(perPkgPatches[pkg], info)
 			}
 		}
