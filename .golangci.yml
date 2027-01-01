@@ -101,6 +101,11 @@ linters:
             - pkg: "net/http/pprof"
               desc: "do not expose pprof in production builds"
 
+  exclusions:
+    rules:
+      - path: ^e2e/ # a test that runs programs on files of its own making
+        linters: [gosec]
+
 formatters:
   enable:
     - gofmt

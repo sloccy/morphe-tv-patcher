@@ -29,6 +29,7 @@ func (r *Runner) deliver(c *conn, o Options, pkg, name, newest, tag, srcID, deta
 		res.Message = fmt.Sprintf("%s on %s: %v", name, c.dev.Name, err)
 		res.Short = fmt.Sprintf("%s on %s: the patched file cannot be used (%v)", name, c.dev.Name, err)
 		res.Alert = r.noteFailure(failKey, err, false)
+		res.Retrying = r.unreported(failKey)
 		return res
 	}
 	if id == "" {
@@ -137,7 +138,8 @@ func (r *Runner) commit(c *conn) []Result {
 	}
 	failKey := "publish:" + c.dev.ID
 	if err := r.Store.SetDesiredBatch(c.dev.ID, staged); err != nil {
-		return []Result{{Device: c.dev.Name, OK: false, Alert: r.noteFailure(failKey, err, false), Short: c.dev.Name + ": could not publish its apps",
+		alert := r.noteFailure(failKey, err, false)
+		return []Result{{Device: c.dev.Name, OK: false, Alert: alert, Retrying: r.unreported(failKey), Short: c.dev.Name + ": could not publish its apps",
 			Message: fmt.Sprintf("%s: the apps are built but could not be recorded for the TV: %v", c.dev.Name, err)}}
 	}
 	r.noteRecovered(failKey)

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
 	"github.com/sloccy/morphe-tv-patcher/internal/sources"
+	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
 
 var (
@@ -215,5 +217,80 @@ func TestAMissingSigningKeyPausesUpdatesInsteadOfMakingANewOne(t *testing.T) {
 	}
 	if res := rg.r.Run(context.Background(), Options{}); !res[0].OK {
 		t.Fatalf("%+v", res)
+	}
+}
+
+func TestACrashDoesNotSwallowWhatTheRunHadFound(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime, netflix)
+	rg.fetchErrFor = map[string]error{prime: tampered} // found first
+	inner := rg.r.Deps.Patch
+	rg.r.Deps.Patch = func(context.Context, morphe.Options) error { panic("bug") }
+	rg.r.Run(context.Background(), Options{})
+	rg.r.Deps.Patch = inner
+	rg.r.Run(context.Background(), Options{})
+	if len(rg.notes) != 2 || !strings.Contains(rg.notes[1], "was refused") {
+		t.Fatalf("notes = %q", rg.notes)
+	}
+}
+
+func TestEmptyingTheWorkFolderCostsNothingWhileTheTVsAreUpToDate(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.6", prime)
+	rg.r.Run(context.Background(), Options{})
+	rg.tvTakes()
+	w, _ := rg.st.DesiredFor(d.ID, prime)
+	if err := os.Remove(w.File); err != nil {
+		t.Fatal(err)
+	}
+	rg.r.Run(context.Background(), Options{})
+	if rg.patches != 1 || rg.fetches != 1 {
+		t.Fatalf("%d downloads and %d builds for a TV that has the app", rg.fetches, rg.patches)
+	}
+	// the app is removed on the TV: now it is needed again
+	if err := rg.st.RemoveInstall(d.ID, prime); err != nil {
+		t.Fatal(err)
+	}
+	rg.r.Run(context.Background(), Options{})
+	if w, _ = rg.st.DesiredFor(d.ID, prime); !rg.r.intact(w) {
+		t.Fatal("the TV needs the file and it was not built")
+	}
+}
+
+func TestABuildBesideTheServerLeavesItsFilesAlone(t *testing.T) {
+	rg := newRig(t)
+	d := rg.device(t, "TV", "10.0.0.6", prime)
+	rg.r.Run(context.Background(), Options{})
+	w, _ := rg.st.DesiredFor(d.ID, prime)
+
+	st, err := store.OpenReadOnly(filepath.Join(rg.r.Cfg.DataDir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := rg.r.Cfg
+	cfg.Beside = true
+	_ = cfg.Ensure()
+	beside := New(cfg, st, rg.r.Deps, nil)
+	rg.dex = "something else"
+	for _, o := range []Options{{DryRun: true, Force: true}, {NoDevice: true, Force: true}} {
+		if res := beside.Run(context.Background(), o); !res[0].OK {
+			t.Fatalf("%+v", res)
+		}
+	}
+	if sha, _, err := fileSHA(w.File); err != nil || sha != w.SHA256 {
+		t.Fatalf("the file the TVs download was overwritten: %v", err)
+	}
+}
+
+func TestAFailureThatMayPassIsMarkedAsSuch(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	rg.sourceErr[defSrc] = errors.New("GitHub is away")
+	got := make([]bool, 0, 4)
+	for range 4 {
+		got = append(got, rg.r.Run(context.Background(), Options{})[0].Retrying)
+	}
+	if fmt.Sprint(got) != "[true true false false]" || len(rg.notes) != 1 {
+		t.Fatalf("retrying = %v, notes %q", got, rg.notes)
 	}
 }

@@ -14,8 +14,10 @@ import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -42,6 +44,7 @@ final class Checker {
     private String only;         // when set, a check of this one package, installed even if it is already current
     private boolean forceOnly;
     private boolean wakeOk = true; // until the apps are done: nothing later in a check may wake the device
+    private final Set<String> offered = new HashSet<>(); // checksums of every file the server offers now
     private String setId = ""; // which set of apps the server offers now: changes when any app's build does
     private final Installer.Launcher launcher;
     /** Starts the system's confirmation screen from the background and waits only briefly for it to be answered. */
@@ -200,6 +203,7 @@ final class Checker {
 
             JSONArray pk = m.optJSONArray("packages");
             setId = setIdOf(pk);
+            noteOffered(pk, m.optJSONObject("agent"));
             if (only != null) keepOthers(); // one app is being redone: the rest of the list stays as it was
             for (int i = 0; pk != null && i < pk.length(); i++) {
                 JSONObject e = pk.getJSONObject(i);
@@ -298,6 +302,21 @@ final class Checker {
         }
         log.line(p == null ? "the server has published this TV's apps" : "gave up waiting for the server after 30 minutes: using what it has now");
         return m;
+    }
+
+    /** Remembers which files are worth keeping, and removes what is left of any other. */
+    private void noteOffered(JSONArray pk, JSONObject agent) {
+        for (int i = 0; pk != null && i < pk.length(); i++) {
+            JSONObject e = pk.optJSONObject(i);
+            if (e != null) offered.add(e.optString("sha256").toLowerCase(Locale.ROOT));
+        }
+        if (agent != null) offered.add(agent.optString("sha256").toLowerCase(Locale.ROOT));
+        dropFiles(Download.leftovers(ctx.getCacheDir(), offered));
+    }
+
+    private static void dropFiles(List<File> files) {
+        for (File f : files) //noinspection ResultOfMethodCallIgnored
+            f.delete();
     }
 
     private static String setIdOf(JSONArray pk) {
@@ -529,6 +548,8 @@ final class Checker {
                 adopt = true;
                 log.line("    up to date, but not installed by TV Patcher: reinstalling the same build once so it can update it silently from now on");
             } else {
+                offered.remove(sha); // nothing to download for it
+                dropFiles(Download.leftovers(ctx.getCacheDir(), offered));
                 item(pkg, name, "current", "up to date (" + haveShown + ")", haveShown, version);
                 return;
             }
@@ -730,11 +751,12 @@ final class Checker {
             return f;
         }
         File part = Download.part(f); // what an interrupted download left, to go on from
-        File[] old = dir.listFiles((d, n) -> (n.endsWith(".apk") || n.endsWith(".apk.part")) && !n.equals(f.getName()) && !n.equals(part.getName()));
-        if (old != null) for (File o : old) //noinspection ResultOfMethodCallIgnored
-            o.delete();
         long free = new android.os.StatFs(dir.getPath()).getAvailableBytes();
         long need = size * 2 - Math.min(part.length(), size);
+        if (size > 0 && free < need) { // what other apps have downloaded so far gives way
+            dropFiles(Download.leftovers(dir, java.util.Collections.singleton(sha)));
+            free = new android.os.StatFs(dir.getPath()).getAvailableBytes();
+        }
         if (size > 0 && free < need) {
             throw new Exception("not enough free space for " + name + ": " + (free / (1024 * 1024)) + " MB free, " + (need / (1024 * 1024)) + " MB needed");
         }

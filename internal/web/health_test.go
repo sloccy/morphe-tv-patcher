@@ -61,6 +61,9 @@ func TestHealthOfATV(t *testing.T) {
 		{"the patch failed", nil, func(_ *store.Store, fb *fakeBackend, _ string) {
 			fb.status.Results = []runner.Result{{Device: "Den", Package: pkg, Message: "Netflix: patching failed"}}
 		}, "failed", "bad", "patching failed"},
+		{"the source was away once", nil, func(_ *store.Store, fb *fakeBackend, _ string) {
+			fb.status.Results = []runner.Result{{Device: "Den", Package: pkg, Retrying: true, Message: "patch source unavailable"}}
+		}, "retrying", "warn", "unavailable"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, s, fb := setup(t)
@@ -111,6 +114,14 @@ func TestTheStateSaysWhenMessagesAreStuck(t *testing.T) {
 	s.Notifier = stuckNotifier{fakeNotifier{on: true}}
 	if _, body := do(t, srv, "GET", "/api/state", "", nil); !strings.Contains(body, `"undelivered":2`) || !strings.Contains(body, "502") {
 		t.Fatal("the page cannot tell that Telegram is not taking the messages")
+	}
+}
+
+func TestTheServersOwnProblemsAreOnThePage(t *testing.T) {
+	srv, _, fb := setup(t)
+	fb.status.Results = []runner.Result{{OK: true, Message: "fine"}, {Message: "the signing key is missing"}, {Device: "Den", Message: "only there"}}
+	if _, body := do(t, srv, "GET", "/api/state", "", nil); !strings.Contains(body, `"problems":["the signing key is missing"]`) {
+		t.Fatal("nothing on the page says why updates are paused")
 	}
 }
 

@@ -479,6 +479,13 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		devs = append(devs, row)
 	}
 	out["devices"] = devs
+	problems := []string{} // of the server itself, which no single TV's card would show
+	for _, res := range st.Results {
+		if !res.OK && res.Device == "" {
+			problems = append(problems, res.Message)
+		}
+	}
+	out["problems"] = problems
 	out["enrollments"] = s.Store.Enrollments(time.Now())
 	out["enroll_ttl_minutes"] = int(store.EnrollTTL / time.Minute)
 	out["pairing"] = map[string]bool{"auto": !settings.ManualPairing}

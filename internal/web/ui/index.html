@@ -1043,6 +1043,13 @@ function headerBlock() {
     msgLine("run"));
 }
 
+// What stops or hinders the server itself, and with it every TV.
+function serverProblems() {
+  const all = server.problems || [];
+  return all.length ? h("div", { class: "banner", role: "alert" }, h("strong", {}, "The server needs attention"),
+    h("ul", { class: "reasons" }, all.map(t => h("li", {}, t)))) : null;
+}
+
 function keystoreNotice() {
   const k = server.keystore;
   if (!k) return null;
@@ -1103,6 +1110,7 @@ function build() {
     headerBlock(),
     fails >= 2 ? h("div", { class: "banner", role: "alert" }, "Can't reach TV Patcher. Retrying every few seconds.") : null,
     pageBroken ? h("div", { class: "banner", role: "alert" }, "Something broke on this page. Reload it.") : null,
+    serverProblems(),
     keystoreNotice(),
     gettingStarted(),
     waitingSection(),

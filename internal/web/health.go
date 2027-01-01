@@ -97,7 +97,8 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 	// for its CPU, no CPU known yet.
 	for _, res := range row.Last {
 		if !res.OK && (res.Package == "" || s.Store.App(res.Package).FetchFailures == 0) {
-			failing, serious = failing+1, true
+			failing++
+			serious = serious || !res.Retrying // the same rule as for the message
 			h.Reasons = append(h.Reasons, res.Message)
 		}
 	}

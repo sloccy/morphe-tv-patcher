@@ -187,3 +187,21 @@ func TestAClockThatWasWrongDoesNotHoldUpdatesBack(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+// Two apps on weak Wi-Fi: the piece of one must survive the download of the other.
+func TestKeptPiecesOfOtherAppsSurvive(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"aa.apk.part", "bb.apk.part", "cc.apk", "dd.apk", "dd.apk.part", "other.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runJava(t, []string{"Download"}, `import java.io.File; import java.util.*;
+public class Main { public static void main(String[] a) {
+	TreeSet<String> names = new TreeSet<>();
+	for (File f : Download.leftovers(new File(a[0]), new HashSet<>(Arrays.asList("aa", "bb", "cc")))) names.add(f.getName());
+	System.out.println(names); } }`, dir)
+	if err != nil || strings.TrimSpace(out) != "[dd.apk, dd.apk.part]" {
+		t.Fatalf("%v %s", err, out)
+	}
+}

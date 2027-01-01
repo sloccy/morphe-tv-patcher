@@ -44,7 +44,7 @@ func TestOnceBesideARunningServerWaitsForItsOwnRun(t *testing.T) {
 }
 
 func TestServerURLAndOnlyLocal(t *testing.T) {
-	for bind, want := range map[string]string{"0.0.0.0": "http://127.0.0.1:80", "": "http://127.0.0.1:80", "::": "http://127.0.0.1:80", "10.0.0.2": "http://10.0.0.2:80"} {
+	for bind, want := range map[string]string{"0.0.0.0": "http://127.0.0.1:80", "": "http://127.0.0.1:80", "::": "http://127.0.0.1:80", "[::]": "http://127.0.0.1:80", "[fd00::1]": "http://[fd00::1]:80", "10.0.0.2": "http://10.0.0.2:80"} {
 		if got := serverURL(config.Config{WebBind: bind, WebPort: 80}); got != want {
 			t.Errorf("%q: %s", bind, got)
 		}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/config"
@@ -24,7 +25,7 @@ type runRequest struct {
 
 // serverURL is where the server with this configuration answers on this machine.
 func serverURL(c config.Config) string {
-	host := c.WebBind
+	host := strings.Trim(c.WebBind, "[]")
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 		host = "127.0.0.1"
 	}

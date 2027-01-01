@@ -63,19 +63,21 @@ type Options struct {
 
 // Result is the outcome for one app on one device (or a device/run-level problem).
 type Result struct {
-	Device  string    `json:"device"`
-	Package string    `json:"package,omitempty"`
-	Name    string    `json:"name,omitempty"`
-	OK      bool      `json:"ok"`
-	Changed bool      `json:"changed"` // something was patched or installed
-	Alert   bool      `json:"-"`       // worth a Telegram message
-	Short   string    `json:"-"`       // the one-line form of a failure, for Telegram
-	From    string    `json:"-"`       // an install: the version that was on the TV ("none" = nothing)
-	To      string    `json:"-"`       // an install: the version now on the TV
-	Patches string    `json:"-"`       // an install: the patches release it was built with
-	Message string    `json:"message"`
-	Get     string    `json:"get,omitempty"` // the file could not be downloaded: where to get it by hand
-	At      time.Time `json:"at"`
+	Device  string `json:"device"`
+	Package string `json:"package,omitempty"`
+	Name    string `json:"name,omitempty"`
+	OK      bool   `json:"ok"`
+	Changed bool   `json:"changed"` // something was patched or installed
+	Alert   bool   `json:"-"`       // worth a Telegram message
+	Short   string `json:"-"`       // the one-line form of a failure, for Telegram
+	From    string `json:"-"`       // an install: the version that was on the TV ("none" = nothing)
+	To      string `json:"-"`       // an install: the version now on the TV
+	Patches string `json:"-"`       // an install: the patches release it was built with
+	Message string `json:"message"`
+	// Retrying is a failure that has not lasted long enough to be worth a message: it may well pass.
+	Retrying bool      `json:"retrying,omitempty"`
+	Get      string    `json:"get,omitempty"` // the file could not be downloaded: where to get it by hand
+	At       time.Time `json:"at"`
 }
 
 // SourceStatus is the state of one patch source's latest release.
@@ -340,12 +342,14 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 // page and the TVs' requests all live in this process.
 func (r *Runner) guardedPass(ctx context.Context, o Options) (out []Result) {
 	const key = "crash"
+	before := maps.Clone(r.said)
 	defer func() {
 		p := recover()
 		if p == nil {
 			r.noteRecovered(key)
 			return
 		}
+		r.said = before // what the pass had found goes down with its results: it is news again next time
 		slog.Error("a run crashed", "panic", p, "stack", string(debug.Stack()))
 		err := fmt.Errorf("the run crashed: %v", p)
 		out = append(out, Result{Alert: r.noteFailure(key, err, true), Message: err.Error() + ". Nothing more was done in it; the next run tries again. The log on the page has the details.",
@@ -517,7 +521,7 @@ func (r *Runner) pass(ctx context.Context, o Options) []Result {
 		if ld.err != nil {
 			alert := r.noteFailure("source:"+k.src, ld.err, false)
 			for i, c := range byApp[k] {
-				out = append(out, Result{Device: c.dev.Name, Package: k.pkg, Name: patches.PrettyName(k.pkg), OK: false, Alert: alert && i == 0, Short: "Patch source " + ld.src.Repo + " unavailable",
+				out = append(out, Result{Device: c.dev.Name, Package: k.pkg, Name: patches.PrettyName(k.pkg), OK: false, Alert: alert && i == 0, Retrying: r.unreported("source:" + k.src), Short: "Patch source " + ld.src.Repo + " unavailable",
 					Message: fmt.Sprintf("%s: patch source %s unavailable: %v", patches.PrettyName(k.pkg), ld.src.Repo, ld.err)})
 			}
 			finished(k)
@@ -568,7 +572,7 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 		alert := r.noteFailure(droppedKey, errors.New(msg), false)
 		for i, c := range cs {
 			x := res(c, false, msg)
-			x.Alert = alert && i == 0
+			x.Alert, x.Retrying = alert && i == 0, r.unreported(droppedKey)
 			x.Short = fmt.Sprintf("%s: no longer supported by %s, so it gets no updates", name, src.Repo)
 			out = append(out, x)
 		}
@@ -590,8 +594,9 @@ func (r *Runner) app(ctx context.Context, o Options, ld *loaded, pkg string, cs 
 		if c.agent && !o.Force {
 			// The TV pulls: the build is wanted once the server has recorded it, and it is there once the
 			// app has reported it. Either way there is nothing to build.
-			// The exception is a file that is no longer what the TV was promised: the TV could never take it.
-			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID && w.Choice == choice && r.intact(w) {
+			// The exception is a file that a TV still has to take and that is no longer what it was promised.
+			if w, ok := r.Store.DesiredFor(c.dev.ID, pkg); ok && w.APKVersion == newest && w.PatchesVersion == rel.Tag && w.PatchSource == src.ID && w.Choice == choice &&
+				((has && in.ContentID == w.ContentID) || r.intact(w)) {
 				state := "queued for the TV, which takes it at its next check"
 				if has && in.ContentID == w.ContentID && in.APKVersion == newest {
 					state = "up to date"
@@ -676,6 +681,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		get := r.getURL(pkg, newest, ov.APKMirror)
 		for i, c := range gc {
 			x := res(c, false, msg)
+			x.Retrying = r.unreported(pkg)
 			x.Alert = alert && i == 0 // one message per app and CPU group, not per device
 			x.Short = fmt.Sprintf("%s: cannot download %s. Add the file on the page, under Last run", name, newest)
 			if fe != nil && fe.Fatal {
@@ -781,7 +787,7 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		if p.err != nil {
 			x := res(c, false, fmt.Sprintf("%s: patching %s failed: %v", name, newest, p.err))
 			x.Short = fmt.Sprintf("%s: patching %s failed", name, newest)
-			x.Alert = alertPatch && i == 0
+			x.Alert, x.Retrying = alertPatch && i == 0, r.unreported(failKey)
 			out = append(out, x)
 			continue
 		}
@@ -927,6 +933,12 @@ func (r *Runner) noteFailure(key string, err error, fatal bool) bool {
 	return alert
 }
 
+// unreported says whether the failure under key has not been, and is not about to be, reported.
+func (r *Runner) unreported(key string) bool {
+	_, saying := r.said[key]
+	return !saying && r.Store.App(key).LastFetchAlert == 0
+}
+
 // markSaid records that the problems this run found have been reported.
 func (r *Runner) markSaid() {
 	now := r.Now().Unix()
@@ -1020,6 +1032,9 @@ const cacheMaxAge = 30 * day
 // (from before that tracking) stays while its name carries an installed version, and otherwise
 // goes after cacheMaxAge.
 func (r *Runner) pruneCache() {
+	if r.Store.ReadOnly() {
+		return // the server's business
+	}
 	tracked := r.Store.CacheFileSet()
 	versions := r.Store.InstalledVersions()
 	installed := make([]string, 0, len(versions))

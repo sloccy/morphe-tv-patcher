@@ -19,7 +19,7 @@ func (r *Runner) signingKey() error {
 	sum, _, err := fileSHA(r.Cfg.Keystore())
 	switch {
 	case err == nil:
-		if strings.TrimSpace(string(was)) != sum {
+		if strings.TrimSpace(string(was)) != sum && !r.Store.ReadOnly() {
 			if err := os.WriteFile(known, []byte(sum+"\n"), 0o600); err != nil {
 				slog.Warn("could not note which signing key is in use", "err", err)
 			}

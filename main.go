@@ -99,10 +99,12 @@ func setup(open func(dir string) (*store.Store, error)) (*app, error) {
 	a := &app{cfg: cfg, hc: &http.Client{Timeout: 5 * time.Minute}}
 	a.ring = runner.NewRing(300, os.Stderr)
 	slog.SetDefault(a.ring.Logger())
-	if err := cfg.Ensure(); err != nil {
+	if a.st, err = open(filepath.Join(cfg.DataDir, "state")); err != nil {
 		return nil, err
 	}
-	if a.st, err = open(filepath.Join(cfg.DataDir, "state")); err != nil {
+	cfg.Beside = a.st.ReadOnly()
+	a.cfg = cfg
+	if err := cfg.Ensure(); err != nil {
 		return nil, err
 	}
 	env := sources.DefaultEnv()
@@ -197,7 +199,7 @@ func cmdRun() error {
 		AlertAfter: a.cfg.AgentAlertAfter, UpdateCooldown: a.cfg.AgentUpdateCooldown, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat,
 		Notify: func(_ context.Context, text string) { a.tg.Queue(text) }} // a TV's request does not wait for Telegram
 	srv := &http.Server{
-		Addr: fmt.Sprintf("%s:%d", a.cfg.WebBind, a.cfg.WebPort),
+		Addr: net.JoinHostPort(strings.Trim(a.cfg.WebBind, "[]"), strconv.Itoa(a.cfg.WebPort)),
 		Handler: (&web.Server{Store: a.st, Backend: a.runner, Notifier: a.tg, Log: a.ring, Version: version, Agent: agent.Handler(), Keystore: a.cfg.Keystore(),
 			Interval: a.cfg.AgentInterval, AlertAfter: a.cfg.AgentAlertAfter,
 			AllowedHostSuffixes: a.cfg.AllowedHostSuffixes, AllowedOwners: a.cfg.PatchSourcesAllowedOwners}).Handler(),

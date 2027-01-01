@@ -12,6 +12,10 @@ import (
 
 // Config is everything set by the environment.
 type Config struct {
+	// Beside is set for a command that runs next to the server on the same data: what it builds goes
+	// to a folder of its own, because the TVs may be downloading the server's files.
+	Beside bool
+
 	DataDir   string
 	MorpheJar string
 	// PatchesRepos seeds the patch sources on the very first run only; after that the list lives in
@@ -64,9 +68,14 @@ type Config struct {
 }
 
 // Dirs under the data volume.
-func (c Config) Cache() string    { return filepath.Join(c.DataDir, "work", "cache") }
-func (c Config) Input() string    { return filepath.Join(c.DataDir, "work", "input") }
-func (c Config) Output() string   { return filepath.Join(c.DataDir, "work", "output") }
+func (c Config) Cache() string { return filepath.Join(c.DataDir, "work", "cache") }
+func (c Config) Input() string { return filepath.Join(c.DataDir, "work", "input") }
+func (c Config) Output() string {
+	if c.Beside {
+		return filepath.Join(c.DataDir, "work", "output-once")
+	}
+	return filepath.Join(c.DataDir, "work", "output")
+}
 func (c Config) Debug() string    { return filepath.Join(c.DataDir, "work", "debug") }
 func (c Config) Keystore() string { return filepath.Join(c.DataDir, "keystore", "morphe.keystore") }
 

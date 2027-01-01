@@ -202,8 +202,8 @@ func (d *Direct) save(req *http.Request, dest string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download HTTP %d", resp.StatusCode)
 	}
-	tmp := dest + ".part"
-	f, err := os.Create(tmp) //nolint:gosec // dest is inside our own cache directory
+	tmp := fmt.Sprintf("%s.%d.part", dest, os.Getpid()) // a command beside the server may want the same file
+	f, err := os.Create(tmp)                            //nolint:gosec // dest is inside our own cache directory
 	if err != nil {
 		return err
 	}

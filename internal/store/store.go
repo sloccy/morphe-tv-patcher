@@ -374,6 +374,9 @@ func OpenExclusive(dir string, patience time.Duration) (*Store, error) {
 	return s, nil
 }
 
+// ReadOnly says whether another process owns the files.
+func (s *Store) ReadOnly() bool { return s.readonly }
+
 // OpenReadOnly is Open for a command that runs beside the server: changes stay in memory.
 func OpenReadOnly(dir string) (*Store, error) { return open(dir, true) }
 

@@ -9,6 +9,9 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -26,6 +29,19 @@ final class Download {
     }
 
     static File part(File dest) { return new File(dest.getPath() + ".part"); }
+
+    /** The downloads in dir, finished or not, that are of none of these checksums. */
+    static List<File> leftovers(File dir, Set<String> keep) {
+        List<File> out = new ArrayList<>();
+        File[] all = dir.listFiles();
+        if (all == null) return out;
+        for (File f : all) {
+            String n = f.getName();
+            if (n.endsWith(".part")) n = n.substring(0, n.length() - 5);
+            if (n.endsWith(".apk") && !keep.contains(n.substring(0, n.length() - 4))) out.add(f);
+        }
+        return out;
+    }
 
     /** Fetches url to dest, going on after interruptions. pauseMs is the wait before the second attempt; it doubles. */
     static void fetch(Consumer<String> log, String url, String token, File dest, String sha256, int attempts, long pauseMs) throws Exception {
