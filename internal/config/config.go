@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -65,6 +66,9 @@ type Config struct {
 	TelegramToken string
 	TelegramChat  string
 	GitHubToken   string
+
+	// Where the services are. Empty means the real ones; tests of the whole program point them elsewhere.
+	GitHubAPI, TelegramAPI, APKMirrorBase string
 }
 
 // Dirs under the data volume.
@@ -123,6 +127,14 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		AgentAPK:                  def("TVAGENT_APK", "/opt/tvagent/tvagent.apk"),
 	}
 	var err error
+	for k, to := range map[string]*string{"GITHUB_API_URL": &c.GitHubAPI, "TELEGRAM_API_URL": &c.TelegramAPI, "APKMIRROR_BASE_URL": &c.APKMirrorBase} {
+		if *to = strings.TrimRight(def(k, ""), "/"); *to == "" {
+			continue
+		}
+		if u, err := url.Parse(*to); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return c, fmt.Errorf("%s must be an http(s) address", k) // not repeated: it may hold a password
+		}
+	}
 	if c.AgentInterval, err = time.ParseDuration(def("AGENT_INTERVAL", "1h")); err != nil || c.AgentInterval < 15*time.Minute {
 		return c, fmt.Errorf("AGENT_INTERVAL must be a duration of at least 15m (e.g. 1h): %q", getenv("AGENT_INTERVAL"))
 	}

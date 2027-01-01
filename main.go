@@ -107,6 +107,7 @@ func setup(open func(dir string) (*store.Store, error)) (*app, error) {
 	if err := cfg.Ensure(); err != nil {
 		return nil, err
 	}
+	useServices(cfg)
 	env := sources.DefaultEnv()
 	env.InputDir, env.CacheDir, env.DebugDir, env.Store = cfg.Input(), cfg.Cache(), cfg.Debug(), a.st
 	env.FlareURL, env.DirectOK = cfg.FlareSolverrURL, cfg.DirectOK
@@ -181,9 +182,19 @@ func setup(open func(dir string) (*store.Store, error)) (*app, error) {
 		Patch:     morphe.Patch,
 		PackageOf: verify.PackageOf,
 	}
-	a.tg = notify.NewOutbox(&notify.Telegram{Token: cfg.TelegramToken, Chat: cfg.TelegramChat}, filepath.Join(cfg.DataDir, "state", "outbox.json"))
+	a.tg = notify.NewOutbox(&notify.Telegram{Token: cfg.TelegramToken, Chat: cfg.TelegramChat, API: cfg.TelegramAPI}, filepath.Join(cfg.DataDir, "state", "outbox.json"))
 	a.runner = runner.New(cfg, a.st, deps, a.tg.Send)
 	return a, nil
+}
+
+// useServices points the program at other services than the real ones, for tests of the whole of it.
+func useServices(cfg config.Config) {
+	if cfg.GitHubAPI != "" {
+		patches.APIBase = cfg.GitHubAPI
+	}
+	if cfg.APKMirrorBase != "" {
+		apkmirror.BaseURL = cfg.APKMirrorBase
+	}
 }
 
 func cmdRun() error {
@@ -197,6 +208,7 @@ func cmdRun() error {
 
 	agent := &agentapi.Server{Store: a.st, Version: version, AgentAPK: a.cfg.AgentAPK, Interval: a.cfg.AgentInterval,
 		AlertAfter: a.cfg.AgentAlertAfter, UpdateCooldown: a.cfg.AgentUpdateCooldown, TelegramToken: a.cfg.TelegramToken, TelegramChat: a.cfg.TelegramChat,
+		Paired: a.runner.Soon,
 		Notify: func(_ context.Context, text string) { a.tg.Queue(text) }} // a TV's request does not wait for Telegram
 	srv := &http.Server{
 		Addr: net.JoinHostPort(strings.Trim(a.cfg.WebBind, "[]"), strconv.Itoa(a.cfg.WebPort)),

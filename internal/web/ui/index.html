@@ -550,8 +550,8 @@ async function doApprove(e) {
   await act({ key: "approve-" + e.id, scope: "waiting", progress: "Pairing…", run: async () => {
     const d = await api("POST", "/api/enrollments/" + encodeURIComponent(e.id) + "/approve", { code, device_id: fields["ed-" + e.id] || "", name: e.name });
     delete fields["ec-" + e.id]; delete fields["ed-" + e.id];
-    return d;
-  }, ok: d => "Paired with " + d.name + ". Tick its apps and press Run now." });
+    say("device:" + d.id, "ok", "Paired. Tick its apps and press Save; the rest happens by itself.", { sticky: true }); // the waiting list may be gone now
+  } });
 }
 
 function deviceCard(dev) {
@@ -614,7 +614,7 @@ function deviceCard(dev) {
       h("div", { class: "row" },
         h("button", { class: "primary", id: "save-" + dev.id, disabled: !dirty || saving, onclick: () => doSave(dev) }, saving ? "Saving… (checking CPUs)" : "Save"),
         h("button", { id: "mkset-" + dev.id, disabled: serverApps(dev).size === 0 || dirty || busy.has("mk-" + dev.id), title: "Move this TV's own apps into a new set that this TV uses", onclick: () => { ui.mkset[dev.id] = true; focusId = "mkname-" + dev.id; render(); } }, "Make a set from these apps"),
-        h("span", { class: "sub" }, dirty ? "Unsaved changes. Saving never installs anything." : "Saved. Installs happen on the next run.")),
+        h("span", { class: "sub" }, dirty ? "Unsaved changes." : !(dev.effective || []).length ? "Tick the apps this TV should have." : "Saved. The TV keeps these apps up to date by itself.")),
       ui.mkset[dev.id] ? h("div", { class: "row gap-top" },
         textField("mkname-" + dev.id, "Set name", "Set name (Streaming)", { maxlength: 60 }),
         h("button", { class: "primary", id: "mkgo-" + dev.id, disabled: busy.has("mk-" + dev.id), onclick: () => doMakeSet(dev) }, "Create set"),
@@ -666,7 +666,7 @@ async function doSave(dev) {
     }
     if (!d.apps && !d.sets) delete drafts.dev[dev.id];
     return { unchecked };
-  }, ok: "Saved. Installs happen on the next run." });
+  }, ok: "Saved. The apps are built in about a minute, and the TV takes them at its next check." });
 }
 
 async function doMakeSet(dev) {
@@ -941,7 +941,7 @@ async function doSaveSet() {
   const body = { name: m.name, apps: toChoices(m.apps), devices: [...m.devices], patches };
   await saveModal(m.id ? "set:" + m.id : "sets",
     () => m.id ? api("PUT", "/api/sets/" + encodeURIComponent(m.id), body) : api("POST", "/api/sets", body),
-    m.id ? "Saved. Changes reach the TVs on their next run." : "Created “" + m.name.trim() + "”.");
+    m.id ? "Saved. The apps are built in about a minute, and the TVs take them at their next check." : "Created “" + m.name.trim() + "”.");
 }
 
 async function doRemoveSet(st) {
@@ -977,7 +977,7 @@ async function doSavePatches() {
   const m = drafts.modal, app = appByPkg(m.pkg);
   await saveModal("patches:" + m.pkg,
     () => api("PUT", "/api/apps/" + encodeURIComponent(m.pkg) + "/patches", diffFor(m.checked, patchList(app).all)),
-    "Saved. The next run rebuilds " + app.name + " and reinstalls it if the result changed.");
+    "Saved. " + app.name + " is rebuilt in about a minute, and the TVs take it if the result changed.");
 }
 
 // ---- patch sources ----
@@ -1028,6 +1028,7 @@ function headerBlock() {
   const st = server.status || {};
   const tags = (server.sources || []).map(s => s.tag).filter(Boolean);
   const lastRun = st.running ? "running…" : (st.finished_at && !st.finished_at.startsWith("0001") ? "last run " + when(st.finished_at) : "no run yet");
+  const next = !st.running && st.next_at && !st.next_at.startsWith("0001") ? " · next " + new Date(st.next_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   const lr = server.learning || {};
   const learning = (lr.pending || []).length
     ? "Checking which CPUs these apps have builds for: " + lr.pending.join(", ") + " (one APKMirror page at a time, so it takes a while)."
@@ -1036,7 +1037,7 @@ function headerBlock() {
     h("div", { class: "row" },
       h("div", { class: "grow" },
         h("h1", {}, "TV Patcher"),
-        h("div", { class: "sub" }, "patches " + (tags.length ? tags.join(" · ") : (st.patches_version || "?")) + " · " + lastRun + (server.version ? " · " + server.version : ""))),
+        h("div", { class: "sub" }, "patches " + (tags.length ? tags.join(" · ") : (st.patches_version || "?")) + " · " + lastRun + next + (server.version ? " · " + server.version : ""))),
       h("label", { class: "sub" }, h("input", { type: "checkbox", id: "force", checked: !!fields.force, onchange: ev => { fields.force = ev.target.checked; } }), " reinstall everything"),
       h("button", { class: "primary", id: "runall", disabled: !!st.running || busy.has("run-"), onclick: () => doRun("") }, st.running ? "Running…" : "Run now")),
     learning ? h("div", { class: "sub gap-top" }, learning) : null,
@@ -1071,7 +1072,7 @@ function gettingStarted() {
   return h("section", { class: "card sec" },
     h("h2", { class: "sec-head" }, "Getting started"),
     h("ol", { class: "steps" }, steps.map(([text, done]) => h("li", { class: done ? "done" : "" }, text))),
-    h("div", { class: "sub gap-top" }, "Then press Run now. Saving never installs anything; installs happen on a run."));
+    h("div", { class: "sub gap-top" }, "That is all. New versions are found, patched and installed by themselves from then on."));
 }
 
 async function doSaveAll() {

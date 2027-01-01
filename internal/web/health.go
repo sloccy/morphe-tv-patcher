@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
@@ -66,6 +67,11 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		if d, ok := wanted[pkg]; ok && d.Name != "" {
 			return d.Name
 		}
+		for _, l := range s.Backend.Lists() {
+			if app, ok := l.App(pkg); ok && app.Name != "" {
+				return app.Name
+			}
+		}
 		return patches.PrettyName(pkg)
 	}
 
@@ -86,12 +92,21 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		}
 		h.Reasons = append(h.Reasons, name(pkg)+": "+strings.TrimPrefix(t.Message, name(pkg)+": "))
 	}
+	var blocked []string // one reason for all of them, not one each
 	for _, e := range row.Effective {
 		if st := s.Store.App(e.Package); st.FetchFailures > 0 {
 			failing++
 			serious = serious || st.LastFetchAlert != 0 || st.FetchFailures >= seriousAfter
+			if apkmirror.IsBlocked(st.LastFetchError) {
+				blocked = append(blocked, name(e.Package))
+				continue
+			}
 			h.Reasons = append(h.Reasons, name(e.Package)+": the server cannot get the file: "+st.LastFetchError)
 		}
+	}
+	if len(blocked) > 0 {
+		slices.Sort(blocked)
+		h.Reasons = append(h.Reasons, "APKMirror is not letting the server download at the moment: "+strings.Join(blocked, ", ")+". It tries again by itself; if it lasts, add the files under Last run.")
 	}
 	// What the last run said about this TV that is not in those records: a patch that failed, no build
 	// for its CPU, no CPU known yet.

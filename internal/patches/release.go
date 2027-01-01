@@ -20,7 +20,7 @@ type Release struct {
 	Size     int64
 }
 
-// APIBase is overridden in tests.
+// APIBase is overridden by GITHUB_API_URL and in tests.
 var APIBase = "https://api.github.com"
 
 func get(ctx context.Context, hc *http.Client, url, token string, limit int64) ([]byte, error) {

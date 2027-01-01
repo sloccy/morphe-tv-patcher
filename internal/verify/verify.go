@@ -158,6 +158,12 @@ func PickBase(zr *zip.Reader) (*zip.File, error) {
 
 // Inspect reads the facts about a bundle or a plain .apk.
 func Inspect(ctx context.Context, path string) (*Facts, error) {
+	return inspect(ctx, path, func(*Facts) error { return nil })
+}
+
+// inspect is Inspect, except that it stops with the error of early, which sees everything but the
+// signer. Checking signatures takes seconds per file, and most files looked at are of another app.
+func inspect(ctx context.Context, path string, early func(*Facts) error) (*Facts, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, &Error{Kind: KindFormat, Msg: "not a zip/apk"}
@@ -240,12 +246,15 @@ func Inspect(ctx context.Context, path string) (*Facts, error) {
 	if err != nil {
 		return nil, &Error{Kind: KindFormat, Msg: "unreadable manifest: " + err.Error()}
 	}
+	f := &Facts{Package: m.Package, Version: m.VersionName, VersionCode: m.VersionCode, Leanback: m.Leanback, ABIs: abis}
+	if err := early(f); err != nil {
+		return nil, err
+	}
 	signer, ok, notes, err := signerFacts(ctx, basePath)
 	if err != nil {
 		return nil, err
 	}
-	f := &Facts{Package: m.Package, Version: m.VersionName, VersionCode: m.VersionCode, Leanback: m.Leanback, ABIs: abis,
-		Signer: signer, SignerOK: ok, SignerNotes: notes}
+	f.Signer, f.SignerOK, f.SignerNotes = signer, ok, notes
 	bad, why, err := checkSplits(ctx, dir, splits, signer)
 	if err != nil {
 		return nil, err
@@ -325,9 +334,9 @@ func extract(f *zip.File, dest string) error {
 	return err
 }
 
-// Check applies the rules to facts. pinned is the signer on record (may be empty).
-func Check(f *Facts, w Want) error {
-	pkg, version, source, pinned := w.Package, w.Version, w.Source, w.Pinned
+// checkKind applies the rules that do not concern the signer: is this the app that is wanted?
+func checkKind(f *Facts, w Want) error {
+	pkg, version := w.Package, w.Version
 	_, archOK := abi.Rank(f.ABIs, w.ABIs)
 	target := patches.NewTarget(version, w.Codes)
 	switch {
@@ -339,6 +348,17 @@ func Check(f *Facts, w Want) error {
 		return &Error{Kind: KindLeanback, Msg: "no Android TV launcher activity (phone build?)"}
 	case !archOK:
 		return &Error{Kind: KindArch, Msg: fmt.Sprintf("native code for %v, the device runs %v", keys(f.ABIs), abi.Normalize(w.ABIs)), Facts: f}
+	}
+	return nil
+}
+
+// Check applies the rules to facts. w.Pinned is the signer on record (may be empty).
+func Check(f *Facts, w Want) error {
+	if err := checkKind(f, w); err != nil {
+		return err
+	}
+	source, pinned := w.Source, w.Pinned
+	switch {
 	case f.Signer == "":
 		return &Error{Kind: KindSignature, Msg: "no signing certificate found"}
 	case f.SignerOK != nil && !*f.SignerOK:
@@ -356,7 +376,7 @@ func Check(f *Facts, w Want) error {
 
 // Verify inspects a file and applies the rules.
 func Verify(ctx context.Context, path string, w Want) (*Verified, error) {
-	f, err := Inspect(ctx, path)
+	f, err := inspect(ctx, path, func(f *Facts) error { return checkKind(f, w) })
 	if err != nil {
 		return nil, err
 	}

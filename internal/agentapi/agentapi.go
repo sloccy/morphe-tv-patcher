@@ -36,6 +36,8 @@ type Server struct {
 	Interval time.Duration
 	// AlertAfter is how long an enrolled TV may stay silent before CheckSilence says so (0 = never).
 	AlertAfter time.Duration
+	// Paired, if set, is called when a TV has been paired: its apps can be built now.
+	Paired func()
 	// UpdateCooldown is the least time between two sets of updates on a TV (0 = none).
 	UpdateCooldown time.Duration
 	// TelegramToken and TelegramChat are handed to an agent when it is approved and in every manifest,
@@ -287,6 +289,9 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"state": "pending"})
 	default:
 		slog.Info("a TV was paired", "device", deviceID)
+		if s.Paired != nil {
+			s.Paired()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"state": "approved", "token": token, "device_id": deviceID,
 			"telegram": map[string]string{"token": s.TelegramToken, "chat": s.TelegramChat}})
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sloccy/morphe-tv-patcher/internal/abi"
+	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/config"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
@@ -55,6 +56,7 @@ type Options struct {
 	Packages []string // only these apps; with NoDevice: the apps to patch
 	Force    bool     // reinstall even if up to date
 	Manual   bool     // started from the page (Run now): connect to the TVs and check what is really installed
+	Extra    bool     // not one of the scheduled runs: a failure it meets again does not count as one more
 	DryRun   bool     // patch but do not install
 	NoDevice bool     // build only: record nothing for any TV (implies DryRun)
 	ABIs     []string // with NoDevice: the CPU list to build for (default 32-bit)
@@ -96,6 +98,7 @@ type Status struct {
 	FinishedAt time.Time      `json:"finished_at"`
 	Sources    []SourceStatus `json:"sources"`
 	Results    []Result       `json:"results"`
+	NextAt     time.Time      `json:"next_at"` // when the next run starts by itself
 	// Steps says what the run is doing for each device id right now, while it runs.
 	Steps map[string]string `json:"steps,omitempty"`
 }
@@ -107,12 +110,15 @@ type Runner struct {
 	Deps   Deps
 	Notify func(ctx context.Context, text string)
 	Now    func() time.Time
+	Settle time.Duration // how long after the last change of the settings a run starts by itself
+	Retry  time.Duration // how long after a run with failures that may pass it is tried again; doubles each time
 
 	mu        sync.Mutex
 	status    Status
 	lists     map[string]*patches.List // patch source id -> the apps its latest bundle supports
 	listCache map[string]*patches.List // "<id>@<tag>@<repo>" -> parsed list, so a release is read once
 	wake      chan Options
+	changed   chan struct{} // the settings changed: see Soon
 	learn     learner
 	// staged holds the files this run has built for TVs whose sets are not published yet, which
 	// cleaning up the output folder must leave alone. Only the run's own goroutine touches it.
@@ -120,8 +126,9 @@ type Runner struct {
 	// said holds the problems this run is about to report, by failure key. They are marked as
 	// reported once the message has been handed over, so a restart in the middle of a run (which can
 	// take an hour) does not lose the only message there would ever be.
-	said map[string]saidMark
-	sums map[string]fileSum // checksums of published files, by path
+	said  map[string]saidMark
+	extra bool               // the run under way is an extra one (Options.Extra)
+	sums  map[string]fileSum // checksums of published files, by path
 }
 
 // saidMark is one problem being reported; fatal as in noteFailure.
@@ -129,7 +136,7 @@ type saidMark struct{ fatal bool }
 
 // New makes a Runner.
 func New(cfg config.Config, st *store.Store, d Deps, notify func(context.Context, string)) *Runner {
-	return &Runner{Cfg: cfg, Store: st, Deps: d, Notify: notify, Now: time.Now, wake: make(chan Options, 1),
+	return &Runner{Cfg: cfg, Store: st, Deps: d, Notify: notify, Now: time.Now, wake: make(chan Options, 1), changed: make(chan struct{}, 1), Settle: time.Minute, Retry: 30 * time.Minute,
 		lists: map[string]*patches.List{}, listCache: map[string]*patches.List{}, said: map[string]saidMark{}, sums: map[string]fileSum{}}
 }
 
@@ -266,21 +273,68 @@ func (r *Runner) Trigger(o Options) bool {
 	}
 }
 
-// Loop runs once at start-up, then every Interval or when triggered, until ctx ends. One
-// goroutine, so a manual and a scheduled run can never overlap.
+// Soon asks for a run because the settings changed. It starts Settle after the last change, so that
+// going through several TVs on the page is one run and not many. Unlike Trigger it is an ordinary
+// scheduled run: the TVs keep to their rules about when an update may be installed.
+func (r *Runner) Soon() {
+	select {
+	case r.changed <- struct{}{}:
+	default: // already asked for
+	}
+}
+
+// Loop runs once at start-up, then every Interval, when triggered, soon after a change of the
+// settings, and again after a run with failures that may pass, until ctx ends. One goroutine, so two
+// runs can never overlap.
 func (r *Runner) Loop(ctx context.Context) {
-	opts := Options{}
+	opts, wait := Options{}, r.Retry
+	scheduled, extra := time.Now(), time.Time{} // when the next ordinary and the next extra run are due; no extra when zero
 	for {
-		r.Run(ctx, opts)
-		timer := time.NewTimer(r.Cfg.Interval)
+		results := r.Run(ctx, opts)
+		// a run for one TV or a few apps does not stand in for the ones that are due
+		if opts.DeviceID == "" && len(opts.Packages) == 0 {
+			if !opts.Extra {
+				scheduled, wait = time.Now().Add(r.Cfg.Interval), r.Retry
+			}
+			extra = time.Time{}
+			if slices.ContainsFunc(results, func(x Result) bool { return !x.OK && x.Retrying }) {
+				// A site that was blocking us or a server that was away is usually back long before
+				// the next scheduled run. What worked is not done again.
+				extra = time.Now().Add(wait)
+				wait *= 2
+			}
+		}
+		var ok bool
+		if opts, extra, ok = r.await(ctx, scheduled, extra); !ok {
+			return
+		}
+	}
+}
+
+// await waits for the next run and returns what to do in it, and when an extra run is still due; ok
+// is false when ctx ended.
+func (r *Runner) await(ctx context.Context, scheduled, extra time.Time) (o Options, stillDue time.Time, ok bool) {
+	for {
+		next, due := scheduled, Options{}
+		if !extra.IsZero() && extra.Before(scheduled) {
+			next, due = extra, Options{Extra: true}
+		}
+		r.mu.Lock()
+		r.status.NextAt = next
+		r.mu.Unlock()
+		timer := time.NewTimer(time.Until(next))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return
-		case opts = <-r.wake:
+			return Options{}, extra, false
+		case o = <-r.wake:
 			timer.Stop()
+			return o, extra, true
+		case <-r.changed:
+			timer.Stop()
+			extra = time.Now().Add(r.Settle)
 		case <-timer.C:
-			opts = Options{}
+			return due, extra, true
 		}
 	}
 }
@@ -314,7 +368,7 @@ func (r *Runner) Run(ctx context.Context, o Options) []Result {
 	r.status.Running, r.status.StartedAt, r.status.Steps = true, r.Now(), nil
 	r.mu.Unlock()
 
-	r.said = map[string]saidMark{}
+	r.said, r.extra = map[string]saidMark{}, o.Extra
 	var results []Result
 	if !o.NoDevice && !o.DryRun {
 		results = append(r.housekeeping(), r.stale()...) // before the pass, while what is wanted is still what the TVs have had a chance to take
@@ -678,6 +732,9 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		n := r.Store.App(pkg).FetchFailures
 		msg := fmt.Sprintf("%s: cannot get %s (%d cycle%s in a row): %v. Add the file on the web page, or drop it into %s/ (newest supported version; no fallback to older)",
 			name, newest, n, plural(n), err, filepath.Join(r.Cfg.Input(), pkg))
+		if fe != nil && !fe.Fatal && apkmirror.IsBlocked(err.Error()) { // the log has the details
+			msg = fmt.Sprintf("%s: APKMirror is not letting the server download %s at the moment. It tries again by itself; you can also add the file here", name, newest)
+		}
 		get := r.getURL(pkg, newest, ov.APKMirror)
 		for i, c := range gc {
 			x := res(c, false, msg)
@@ -919,7 +976,9 @@ func (r *Runner) noteFailure(key string, err error, fatal bool) bool {
 	alert := false
 	mark, saying := r.said[key]
 	_ = r.Store.UpdateApp(key, func(a *store.AppState) {
-		a.FetchFailures++
+		if !r.extra || a.FetchFailures == 0 {
+			a.FetchFailures++
+		}
 		a.LastFetchError = clip(err.Error(), 500)
 		if fatal {
 			alert = !a.FatalAlerted && !mark.fatal

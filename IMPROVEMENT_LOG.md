@@ -21,7 +21,7 @@ This section is the work handed over (commit `ce5b61c`). Its claims were checked
 - First review: completed, **not a pass**. Its blocker (the stale-update alert competed with the offline alert) was fixed in the handed-over work. The rest is addressed below.
 - Second review: interrupted before the reviewer answered. It produced **no verdict** and does not count as passed.
 
-## Reliability work after the handover (2027-01-01)
+## Second round: reliability (2027-01-01)
 
 Commits after `ce5b61c` on `reliability`. Nothing was pushed, released or deployed.
 
@@ -65,7 +65,53 @@ app no longer uses up Run now; a clock that was wrong does not hold updates back
 - Version 29 of the app has **not run on any Android device**: resuming a download, being stopped by Android's job limits, the report of a failed self-update.
 - Delivery to the real Telegram service (only a fake one was used).
 
+## Third round: the whole chain, for real (2027-01-01)
+
+### Independent review of the round above: seven findings, all fixed
+
+Done by a reviewer with no part in the work. Each fix has a test.
+
+| Finding | Test |
+|---|---|
+| The piece of one app's interrupted download was deleted by the download of the next app | `TestKeptPiecesOfOtherAppsSurvive` |
+| A crash in a run swallowed the alerts it had found | `TestACrashDoesNotSwallowWhatTheRunHadFound` |
+| The page did not show the server's own problems (missing key, full disk, crash) | `TestTheServersOwnProblemsAreOnThePage` |
+| `once --dry-run --force` beside the server overwrote files the TVs download | `TestABuildBesideTheServerLeavesItsFilesAlone` |
+| One passing failure turned a TV red | `TestAFailureThatMayPassIsMarkedAsSuch` |
+| `once` could not reach a server bound to an IPv6 address | `once_test.go` |
+| Emptying `work/` rebuilt every app for TVs that had them | `TestEmptyingTheWorkFolderCostsNothingWhileTheTVsAreUpToDate` |
+
+### Hands off
+
+- **Saving is enough.** A change of apps, sets or patches, and a newly paired TV, start the build by themselves a minute after the last change.
+- **A failure that may pass is tried again** after 30 minutes, then an hour and two hours later, instead of at the next run in 6 hours. These extra tries do not bring the
+  message forward: it still takes three scheduled runs.
+- The page says when the next run is, gives one readable reason when APKMirror turns the server away, and says in words what is wrong with a file that was added by hand.
+- Looking for an app no longer checks the signatures of every other app's file in the cache.
+
+### Verified with the real program (`make e2e`)
+
+Real GitHub, APKMirror, `apksigner` and Morphe 2.9.0 with patches v1.75.0; the TV is a client that does over HTTP what the app does.
+
+- Netflix and Prime Video: found, downloaded, signer checked, patched, published, fetched by the "TV", and checked there (size, checksum, identity, version,
+  launcher, `apksigner verify`, alignment, one signing key). A second run does nothing. Telegram (a stand-in) gets no message.
+- From Save to ready with the files already downloaded: 70 seconds, a minute of which is the wait for further changes.
+- `resolve`: 8 of the first 10 supported apps were found; Mediaset Infinity was behind a browser check, and no page was found for Mediaset España (Mitele).
+- After an afternoon of testing APKMirror turned this machine away for all 23 apps. The server stayed up, paused as designed and said why for each app. So
+  **downloading the other 21 apps was not verified**.
+- In a browser: pairing with a code, choosing apps, saving, the messages on the way. Over the API: adding a right, a wrong, a damaged and a non-app file, sets, patch
+  choices, wake hours, a second repository, TV logs, unpairing, removing, and refusal of other origins, hosts and tokens.
+- The server binary in the published container image (which here is the arm64 one): health check, TV app download, restart. Java cannot run in it on this machine, so
+  patching inside the container was not tried.
+
+### Cleaned up
+
+The handed-over environment notes (830 lines) and plan were replaced by a `Makefile` and a short README section. What they recommended and was still missing is done:
+make targets, a local signing key made on first use, a pretend TV, and `GITHUB_API_URL` / `TELEGRAM_API_URL` / `APKMIRROR_BASE_URL`.
+
 ### Outstanding
 
-- No reviewer other than the author has looked at this work. The author's own review is not an independent one.
-- On a TV: update 28 → 29; switch Wi-Fi off during a large download; remove an app by hand and see the page notice; leave it in standby for a day.
+- **Version 30 of the TV app has not run on any Android device or emulator.** On a TV: update 28 → 30; switch Wi-Fi off during a large download; remove an app by hand
+  and see it come back; leave it in standby for a day.
+- The real Telegram service was not used.
+- The image was not built.

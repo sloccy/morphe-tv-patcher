@@ -320,3 +320,6 @@ func (f *Flare) File(ctx context.Context, url, referer, dest string) error {
 		}
 	}
 }
+
+// IsBlocked says whether a recorded failure (the text of an error) is APKMirror turning us away.
+func IsBlocked(text string) bool { return strings.Contains(text, ErrBlocked.Error()) }

@@ -35,9 +35,10 @@ volumes:
   tv_patcher:
 ```
 
-Open `http://<host>:8093`, then install the TV app on each TV (next section); the TV appears as a device. Tick apps,
-**Save**, then **Run now**. Saving never installs anything; the schedule (default every 6 hours) and
-the button do.
+Open `http://<host>:8093`, then install the TV app on each TV (next section); the TV appears as a device. Tick apps and
+press **Save**. That is all: about a minute after the last change the server builds what is needed, each TV takes it at its next check,
+and from then on new versions are found (every 6 hours by default), patched and installed without you. A run
+that could not get something (APKMirror turned it away, GitHub was down) is tried again after half an hour. **Run now** only skips the wait.
 
 **No login.** Like your other LAN tools, the page is meant for the LAN/Tailscale only: anyone who can
 reach it can approve TVs and trigger installs. Do not expose it publicly. (For TVs elsewhere, see
@@ -64,7 +65,7 @@ The app needs **Android 11 or newer**, which includes the NVIDIA Shield (see [On
 2. Open **TV Patcher** on the TV. The wizard has three short steps: allow it to install apps (and, if the
    TV has the screen, usage access), pick the server (found by itself), and name the TV.
 3. That is all: a TV on your network **pairs itself**. It becomes the device already at its address, else
-   the one with its name, else a new one. Then tick its apps and press **Run now**. Under **Pairing** on
+   the one with its name, else a new one. Then tick its apps and press **Save**. Under **Pairing** on
    the page you can switch this off, and a TV then shows a 6-digit code to type under **Waiting TVs**
    (**Dismiss** forgets a request). While pairing is automatic, any device on your network can pair and is
    handed the Telegram bot token; the page has no login either, so keep the network trusted.
@@ -448,7 +449,7 @@ tv-patcher healthcheck | version
 
 Force a run in a container: `docker compose exec tv-patcher tv-patcher once --force`
 (or press **Run now** with "reinstall everything" ticked). While the server is running, `once`
-asks it for the run and prints the results; `--dry-run`, `--no-device` and the debugging commands work beside it and change none of its files.
+asks it for the run and prints the results; `--dry-run`, `--no-device` and the debugging commands work beside it without changing its state or the files the TVs download.
 Two servers cannot use the same data folder: the second waits 30 seconds for the first to stop, then gives up.
 
 ### If something happens to the data folder
@@ -462,9 +463,16 @@ Two servers cannot use the same data folder: the second waits 30 seconds for the
 ## Development
 
 ```
-go test -race ./...      # unit tests (real saved APKMirror pages and real app manifests)
-golangci-lint run        # same config as Lantern
+make check     # lint and unit tests, as CI does (real saved APKMirror pages and real app manifests)
+make agent     # the TV app, signed with a local key that is made on first use, and its checks
+make e2e       # the real thing: APKMirror, signature check, Morphe, and a pretend TV that takes the app
 ```
+
+Needed: Go, `golangci-lint`, and a JDK of 22 or newer (with an older one the tests that run the TV app's own Java classes skip). `make agent` and
+`make e2e` also need the Android SDK (`platforms;android-30`, `platforms;android-35`, `build-tools;35.0.0`) in `.local/android-sdk` or
+`ANDROID_HOME`, and `make e2e` the [Morphe CLI](https://github.com/MorpheApp/morphe-cli/releases) as `.local/morphe/morphe.jar`.
+`.local` is ignored by git and Docker. Any change to the TV app needs a higher number in `tvagent/version`.
+`GITHUB_API_URL`, `TELEGRAM_API_URL` and `APKMIRROR_BASE_URL` point the whole program at stand-ins for tests.
 
 CI (`build.yml`) lints, tests, builds amd64+arm64 natively, publishes to GHCR and smoke-tests the
 image. `security.yml` calls `sloccy/shared-ci` (nightly govulncheck fixes, weekly rebuild that picks

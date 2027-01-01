@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,9 +56,9 @@ func call(t *testing.T, method, path, token string, body, out any) int {
 
 type state struct {
 	Status struct {
-		Running    bool      `json:"running"`
-		FinishedAt time.Time `json:"finished_at"`
-		Results    []struct {
+		Running   bool      `json:"running"`
+		StartedAt time.Time `json:"started_at"`
+		Results   []struct {
 			OK      bool   `json:"ok"`
 			Message string `json:"message"`
 		} `json:"results"`
@@ -80,10 +82,16 @@ func run(t *testing.T) state {
 	for call(t, "POST", "/api/run", "", obj{}, nil) == http.StatusConflict {
 		time.Sleep(time.Second)
 	}
+	return finished(t, asked)
+}
+
+// finished waits for the end of a run that started after asked.
+func finished(t *testing.T, asked time.Time) state {
+	t.Helper()
 	for {
 		var st state
 		call(t, "GET", "/api/state", "", nil, &st)
-		if !st.Status.Running && st.Status.FinishedAt.After(asked) {
+		if !st.Status.Running && st.Status.StartedAt.After(asked) {
 			return st
 		}
 		time.Sleep(time.Second)
@@ -96,7 +104,7 @@ func TestFromAPKMirrorToTheTV(t *testing.T) {
 	if apps[0] == "" || dir == "" {
 		t.Fatal("set E2E_APPS and E2E_DATA (see the Makefile)")
 	}
-	_ = os.RemoveAll(filepath.Join(dir, "state")) // a fresh start, except for the downloads
+	freshStart(t, filepath.Join(dir, "state"))
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "tv-patcher"), "..").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
@@ -104,9 +112,25 @@ func TestFromAPKMirrorToTheTV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a Telegram that only listens
+	var mu sync.Mutex
+	var messages []string
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		messages = append(messages, req.FormValue("text"))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(telegram.Close)
+	said := func() []string {
+		time.Sleep(2 * time.Second) // messages leave through a queue
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, messages...)
+	}
 	srv := exec.CommandContext(context.Background(), filepath.Join(dir, "tv-patcher"), "run")
 	srv.Stdout, srv.Stderr = logFile, logFile
-	srv.Env = append(os.Environ(), "DATA_DIR="+dir, "WEB_BIND=127.0.0.1", "WEB_PORT=18196", "TELEGRAM_BOT_TOKEN=", "TELEGRAM_CHAT_ID=")
+	srv.Env = append(os.Environ(), "DATA_DIR="+dir, "WEB_BIND=127.0.0.1", "WEB_PORT=18196", "TELEGRAM_BOT_TOKEN=test", "TELEGRAM_CHAT_ID=1", "TELEGRAM_API_URL="+telegram.URL)
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +190,7 @@ func TestFromAPKMirrorToTheTV(t *testing.T) {
 	}
 
 	t0 := time.Now()
-	st = run(t)
+	st = finished(t, t0) // nobody presses Run now: saving is enough
 	failed := 0
 	for _, r := range st.Status.Results {
 		t.Logf("server: ok=%v %s", r.OK, r.Message)
@@ -174,7 +198,7 @@ func TestFromAPKMirrorToTheTV(t *testing.T) {
 			failed++
 		}
 	}
-	t.Logf("the run took %s", time.Since(t0).Round(time.Second))
+	t.Logf("from saving to ready: %s", time.Since(t0).Round(time.Second))
 
 	// what the app on the TV does at its check
 	type pkg struct {
@@ -245,8 +269,47 @@ func TestFromAPKMirrorToTheTV(t *testing.T) {
 	if len(d.History) != len(m.Packages) || (failed == 0 && d.Health.State != "healthy") {
 		t.Error("the page does not show what happened")
 	}
+	if m := said(); failed == 0 && len(m) > 0 {
+		t.Errorf("everything worked, and yet Telegram got %q", m)
+	}
+	before := len(said())
+	if code := call(t, "POST", "/api/notify/test", "", obj{}, nil); code != http.StatusOK || len(said()) != before+1 {
+		t.Errorf("the test message: HTTP %d, %q", code, said())
+	}
 	if failed > 0 {
 		t.Errorf("%d of %d apps failed", failed, len(apps))
+	}
+}
+
+// freshStart forgets the TVs and settings of the last time. What was learned about the apps stays (who
+// signs them, which builds there are): without it the kept downloads would not be trusted.
+func freshStart(t *testing.T, dir string) {
+	t.Helper()
+	var old struct {
+		Apps map[string]map[string]any `json:"apps"`
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil {
+		_ = json.Unmarshal(b, &old)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	apps := map[string]map[string]any{}
+	for pkg, a := range old.Apps {
+		keep := map[string]any{}
+		for _, k := range []string{"apkmirror_slug", "release_builds", "release_urls", "signer_sha256", "apkmirror_files"} {
+			if v, ok := a[k]; ok {
+				keep[k] = v
+			}
+		}
+		apps[pkg] = keep
+	}
+	b, _ := json.Marshal(map[string]any{"apps": apps})
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

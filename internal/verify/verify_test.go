@@ -43,12 +43,9 @@ func write(t *testing.T, name string, data []byte) string {
 }
 
 // APKMirror layout: base.apk + split_config.* + info.json.
-func mirrorBundle(t *testing.T, signer []byte, libs ...string) string {
+func mirrorBundle(t *testing.T, signer []byte) string {
 	t.Helper()
 	files := map[string][]byte{"AndroidManifest.xml": manifest(t)}
-	for _, l := range libs {
-		files["lib/"+l+"/libx.so"] = []byte("so")
-	}
 	// the splits are real signed APKs, as they are in a bundle from APKMirror: every APK inside
 	// carries the publisher's certificate, and Inspect checks each one.
 	split := func(body string) []byte {
@@ -376,5 +373,27 @@ func TestVerifyReportsRank(t *testing.T) {
 	w.ABIs = []string{"armeabi-v7a"}
 	if v, _ = Verify(context.Background(), p, w); v == nil || v.Rank != 0 {
 		t.Errorf("on a 32-bit device it is rank 0, got %+v", v)
+	}
+}
+
+// The cache holds every app's file, and each search looks through all of it.
+func TestAnotherAppsFileIsTurnedDownWithoutCheckingItsSignature(t *testing.T) {
+	lookPath = func(string) (string, error) { return "/bin/apksigner", nil }
+	old, checks := execAPKSigner, 0
+	t.Cleanup(func() { lookPath, execAPKSigner = exec.LookPath, old })
+	execAPKSigner = func(context.Context, string, string) ([]byte, error) { checks++; return nil, nil }
+	der, _ := apktest.Cert("pub")
+	p := mirrorBundle(t, der)
+	for kind, w := range map[Kind]Want{
+		KindPackage: {Package: "com.other", Version: primeVer, Source: "cache"},
+		KindVersion: {Package: primePkg, Version: "1.0", Source: "cache"},
+	} {
+		var e *Error
+		if _, err := Verify(context.Background(), p, w); !errors.As(err, &e) || e.Kind != kind || checks != 0 {
+			t.Errorf("%s: %v after %d signature checks", kind, err, checks)
+		}
+	}
+	if _, err := Verify(context.Background(), p, Want{Package: primePkg, Version: primeVer, Source: "apkmirror"}); err != nil || checks == 0 {
+		t.Errorf("the right file must have its signature checked: %v after %d checks", err, checks)
 	}
 }

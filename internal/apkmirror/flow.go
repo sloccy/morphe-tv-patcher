@@ -23,8 +23,8 @@ import (
 	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 )
 
-// BaseURL is the site root (tests point it at a local server).
-const BaseURL = "https://www.apkmirror.com"
+// BaseURL is the site root (APKMIRROR_BASE_URL and the tests point it at a local server).
+var BaseURL = "https://www.apkmirror.com"
 
 // Client drives the page chain: release page -> variant -> download page -> file.
 type Client struct {

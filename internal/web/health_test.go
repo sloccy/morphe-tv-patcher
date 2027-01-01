@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/runner"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
@@ -61,6 +62,11 @@ func TestHealthOfATV(t *testing.T) {
 		{"the patch failed", nil, func(_ *store.Store, fb *fakeBackend, _ string) {
 			fb.status.Results = []runner.Result{{Device: "Den", Package: pkg, Message: "Netflix: patching failed"}}
 		}, "failed", "bad", "patching failed"},
+		{"APKMirror turns us away", nil, func(st *store.Store, _ *fakeBackend, _ string) {
+			_ = st.UpdateApp(pkg, func(a *store.AppState) {
+				a.FetchFailures, a.LastFetchError = 1, "apkmirror: "+apkmirror.ErrChallenge.Error()+": https://example.com/long"
+			})
+		}, "retrying", "warn", "at the moment: Netflix Android TV. It tries again"},
 		{"the source was away once", nil, func(_ *store.Store, fb *fakeBackend, _ string) {
 			fb.status.Results = []runner.Result{{Device: "Den", Package: pkg, Retrying: true, Message: "patch source unavailable"}}
 		}, "retrying", "warn", "unavailable"},
@@ -129,5 +135,31 @@ func TestRunTakesTheAppsToHandle(t *testing.T) {
 	srv, _, fb := setup(t)
 	if code, _ := do(t, srv, "POST", "/api/run", `{"apps":["com.netflix.ninja"]}`, nil); code != 202 || len(fb.triggered) != 1 || len(fb.triggered[0].Packages) != 1 {
 		t.Fatalf("%d %+v", code, fb.triggered)
+	}
+}
+
+// Saving is all there is to do: what was chosen is built and installed without pressing anything else.
+func TestSavingStartsTheWork(t *testing.T) {
+	srv, s, fb := setup(t)
+	d, _ := s.Store.AddDevice("TV", "10.0.0.6")
+	id := d.ID
+	pkg := "com.amazon.amazonvideo.livingroom"
+	for i, c := range []struct{ method, path, body string }{
+		{"PUT", "/api/devices/" + id + "/apps", `{"apps":[{"package":"` + pkg + `"}]}`},
+		{"POST", "/api/sets", `{"name":"Everyone","apps":[{"package":"` + pkg + `"}]}`},
+		{"PUT", "/api/devices/" + id + "/sets", `{"sets":["everyone"]}`},
+		{"PUT", "/api/sets/everyone", `{"name":"All","apps":[{"package":"` + pkg + `"}]}`},
+		{"PUT", "/api/apps/" + pkg + "/patches", `{}`},
+	} {
+		if code, body := do(t, srv, c.method, c.path, c.body, nil); code >= 300 {
+			t.Fatalf("%s %s: %d %s", c.method, c.path, code, body)
+		}
+		if fb.soon != i+1 {
+			t.Errorf("%s %s did not ask for a run", c.method, c.path)
+		}
+	}
+	n := fb.soon
+	if code, _ := do(t, srv, "PUT", "/api/devices/nobody/apps", `{"apps":[]}`, nil); code < 400 || fb.soon != n {
+		t.Error("a refused change must not start a run")
 	}
 }

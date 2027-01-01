@@ -37,6 +37,7 @@ type fakeBackend struct {
 	learning  runner.Learning
 	hold      chan struct{} // when set, Compat blocks until it is closed
 	compatN   atomic.Int32
+	soon      int // runs asked for because the settings changed
 }
 
 func (f *fakeBackend) AddFile(_ context.Context, pkg, ext string, body io.Reader) (string, error) {
@@ -63,6 +64,7 @@ func (f *fakeBackend) CheckRepo(ctx context.Context, repo string, prerelease boo
 	f.checked = append(f.checked, repo)
 	return f.checkErr
 }
+func (f *fakeBackend) Soon()                        { f.soon++ }
 func (f *fakeBackend) RefreshLists(context.Context) { f.refreshed.Add(1) }
 func (f *fakeBackend) Compat(ctx context.Context, st store.Settings, ids []string) (problems []runner.Problem, unchecked []string) {
 	f.compatN.Add(1)

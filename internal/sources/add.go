@@ -48,22 +48,45 @@ func Add(ctx context.Context, e *Env, a App, wanted []Wanted, ext string, r io.R
 	if pinned == "" {
 		pinned = e.Store.App(a.Package).SignerSHA256
 	}
+	versions := make([]string, 0, len(wanted))
+	for _, w := range wanted {
+		versions = append(versions, w.Version)
+	}
 	var last error
-	var versions []string
 	for _, w := range wanted {
 		_, err := e.Verify(ctx, tmp.Name(), verify.Want{Package: a.Package, Version: w.Version, Codes: w.Codes, Source: verify.SourceDropFolder,
 			Pinned: pinned, ABIs: anyABIs, AllowPhone: a.AllowPhone, AllowUnverified: e.AllowUnverified})
 		if err == nil {
 			return w.Version, os.Rename(tmp.Name(), filepath.Join(dir, "added-"+patches.Slug(w.Version)+ext))
 		}
-		last = err
-		versions = append(versions, w.Version)
 		if ve, ok := errors.AsType[*verify.Error](err); !ok || ve.Kind != verify.KindVersion {
-			return "", err
+			return "", inWords(err)
 		}
+		last = err
 	}
-	if len(versions) > 1 {
-		return "", fmt.Errorf("%w (the patches accept %s)", last, strings.Join(versions, " or "))
+	holds := "another version"
+	if ve, ok := errors.AsType[*verify.Error](last); ok && ve.Facts != nil {
+		holds = fmt.Sprintf("version %s (code %d)", ve.Facts.Version, ve.Facts.VersionCode)
 	}
-	return "", last
+	return "", fmt.Errorf("this file holds %s; the patches need %s", holds, strings.Join(versions, " or "))
+}
+
+// inWords says what is wrong with a file to the person who just picked it.
+func inWords(err error) error {
+	ve, ok := errors.AsType[*verify.Error](err)
+	if !ok {
+		return fmt.Errorf("this file is damaged or incomplete; download it again (%w)", err)
+	}
+	switch ve.Kind {
+	case verify.KindPackage:
+		return fmt.Errorf("this is the file of another app (%w)", err)
+	case verify.KindFormat:
+		return fmt.Errorf("this is not an app file, or the download is incomplete (%w)", err)
+	case verify.KindLeanback:
+		return fmt.Errorf("this is the phone version; get the Android TV one (%w)", err)
+	case verify.KindSignature:
+		return fmt.Errorf("this file is not signed by the app's publisher, so it may have been tampered with and is not used (%w)", err)
+	default:
+		return err
+	}
 }

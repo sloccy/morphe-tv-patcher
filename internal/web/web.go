@@ -37,6 +37,7 @@ var ui embed.FS
 type Backend interface {
 	Status() runner.Status
 	Trigger(runner.Options) bool
+	Soon()                           // the settings changed: build what that needs, in a minute
 	Lists() map[string]*patches.List // patch source id -> the apps its latest bundle supports
 	Compat(ctx context.Context, st store.Settings, deviceIDs []string) ([]runner.Problem, []string)
 	CheckRepo(ctx context.Context, repo string, prerelease bool) error
@@ -623,6 +624,7 @@ func (s *Server) setApps(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err.Error())
 		return
 	}
+	s.Backend.Soon()
 	writeJSON(w, http.StatusOK, map[string]any{"apps": len(apps), "unchecked": unchecked})
 }
 
@@ -691,6 +693,7 @@ func (s *Server) setDeviceSets(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.Backend.Soon()
 	writeJSON(w, http.StatusOK, map[string]any{"sets": len(in.Sets), "unchecked": unchecked})
 }
 
@@ -778,6 +781,7 @@ func (s *Server) addSet(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.Backend.Soon()
 	slog.Info("app set created", "set", set.ID, "apps", len(set.Apps), "devices", len(devices))
 	writeJSON(w, http.StatusCreated, map[string]any{"set": set, "unchecked": unchecked})
 }
@@ -839,6 +843,7 @@ func (s *Server) updateSet(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.Backend.Soon()
 	slog.Info("app set updated", "set", id, "apps", len(apps))
 	writeJSON(w, http.StatusOK, map[string]any{"apps": len(apps), "unchecked": unchecked})
 }
@@ -993,6 +998,7 @@ func (s *Server) setPatches(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.Backend.Soon()
 	slog.Info("patch choice saved", "package", pkg, "enable", in.Enable, "disable", in.Disable)
 	writeJSON(w, http.StatusOK, map[string]int{"on": len(in.Enable), "off": len(in.Disable)})
 }

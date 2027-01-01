@@ -7,10 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sloccy/morphe-tv-patcher/internal/apkmirror"
 	"github.com/sloccy/morphe-tv-patcher/internal/morphe"
+	"github.com/sloccy/morphe-tv-patcher/internal/patches"
 	"github.com/sloccy/morphe-tv-patcher/internal/sources"
 	"github.com/sloccy/morphe-tv-patcher/internal/store"
 )
@@ -292,5 +296,92 @@ func TestAFailureThatMayPassIsMarkedAsSuch(t *testing.T) {
 	}
 	if fmt.Sprint(got) != "[true true false false]" || len(rg.notes) != 1 {
 		t.Fatalf("retrying = %v, notes %q", got, rg.notes)
+	}
+}
+
+func TestChangesOfTheSettingsStartOneRun(t *testing.T) {
+	rg := newRig(t)
+	rg.r.Cfg.Interval, rg.r.Settle = time.Hour, 150*time.Millisecond
+	rg.device(t, "TV", "10.0.0.6", prime)
+	var runs atomic.Int32
+	orig := rg.r.Deps.Latest
+	rg.r.Deps.Latest = func(ctx context.Context, src store.Source) (*patches.Release, error) {
+		runs.Add(1)
+		return orig(ctx, src)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { rg.r.Loop(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	until := func(n int32) {
+		t.Helper()
+		for range 300 {
+			if runs.Load() >= n && !rg.r.Status().Running {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%d runs, expected %d", runs.Load(), n)
+	}
+	until(1)
+	for range 5 { // five TVs, one after the other
+		rg.r.Soon()
+		time.Sleep(20 * time.Millisecond)
+	}
+	until(2)
+	time.Sleep(300 * time.Millisecond)
+	if n := runs.Load(); n != 2 {
+		t.Fatalf("%d runs for one round of changes", n-1)
+	}
+	if at := rg.r.Status().NextAt; time.Until(at) < 50*time.Minute {
+		t.Errorf("the next run is at %s", at)
+	}
+	// Run now for one TV in between does not use up the run that is due
+	rg.r.Soon()
+	time.Sleep(20 * time.Millisecond)
+	rg.r.Trigger(Options{DeviceID: "tv", Manual: true})
+	until(4)
+}
+
+func TestAFailureThatMayPassIsTriedAgainSoonAndNotCountedTwice(t *testing.T) {
+	rg := newRig(t)
+	rg.r.Cfg.Interval, rg.r.Retry = time.Hour, 30*time.Millisecond
+	rg.device(t, "TV", "10.0.0.6", prime)
+	var mu sync.Mutex
+	away, tries := true, 0
+	orig := rg.r.Deps.Fetch
+	rg.r.Deps.Fetch = func(ctx context.Context, x sources.App, sdk int) (*sources.Fetched, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		tries++
+		if away {
+			return nil, &sources.FetchError{Attempts: []string{apkmirror.ErrChallenge.Error()}}
+		}
+		return orig(ctx, x, sdk)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { rg.r.Loop(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for range 300 {
+			if ok() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(what)
+	}
+	until("it is not tried again", func() bool { mu.Lock(); defer mu.Unlock(); return tries >= 4 })
+	if n := rg.st.App(prime).FetchFailures; n != 1 {
+		t.Errorf("four tries in one interval count as %d failures", n)
+	}
+	mu.Lock()
+	away = false
+	mu.Unlock()
+	until("it did not recover", func() bool { _, ok := rg.st.DesiredFor("tv", prime); return ok })
+	if len(rg.notes) != 0 {
+		t.Errorf("messages about something that passed: %q", rg.notes)
 	}
 }
