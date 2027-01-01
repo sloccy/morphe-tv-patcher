@@ -133,6 +133,9 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 	gone := now.Sub(last)
 	waiting := 0 // updates the TV has still to take
 	for pkg, w := range wanted {
+		if !slices.ContainsFunc(row.Effective, func(e store.EffectiveApp) bool { return e.Package == pkg }) {
+			continue // taken off the list; the next run withdraws it
+		}
 		if in, ok := row.Installs[pkg]; !ok || in.ContentID != w.ContentID {
 			waiting++
 		}

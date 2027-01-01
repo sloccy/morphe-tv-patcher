@@ -53,6 +53,9 @@ func TestHealthOfATV(t *testing.T) {
 			_ = st.RecordInstall(id, pkg, "Netflix", store.Install{APKVersion: "13.0.1 build 25028", ContentID: "1:b", InstalledAt: ago(time.Hour)})
 		}, "healthy", "ok", ""},
 		{"not built yet", nil, func(st *store.Store, _ *fakeBackend, id string) { _ = st.RemoveInstall(id, pkg) }, "planned", "busy", ""},
+		{"an app was taken off its list", nil, func(st *store.Store, _ *fakeBackend, id string) {
+			_ = st.SetDesiredBatch(id, map[string]store.Desired{"gone.app": {Package: "gone.app", ContentID: "1:c", APKVersion: "2"}})
+		}, "healthy", "ok", ""},
 		{"no apps", nil, func(st *store.Store, _ *fakeBackend, id string) { _ = st.SetApps(id, nil) }, "empty", "warn", ""},
 		{"the server is building", nil, func(st *store.Store, _ *fakeBackend, id string) {
 			st.SetPreparing(id, store.Prep{Total: 2})

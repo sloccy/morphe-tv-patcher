@@ -100,6 +100,9 @@ func TestTheAppsDownloadGoesOnWhereItWasCutOff(t *testing.T) {
 		switch {
 		case r.Header.Get("Authorization") != "Bearer tok":
 			w.WriteHeader(http.StatusUnauthorized)
+		case code == http.StatusServiceUnavailable:
+			w.Header().Set("Retry-After", "300")
+			fail(w, code, "the server is building this app again")
 		case code != 0:
 			w.WriteHeader(code)
 		case cut:
@@ -171,6 +174,9 @@ public class Main { public static void main(String[] a) throws Exception {
 	}
 	if kindOf(get(strings.Repeat("0", 64), 1, 0, 0)) != "wrong-file" {
 		t.Fatal("the server does not recognise the app's words for a wrong checksum")
+	}
+	if got := get(sha, 4, 0, 503); got != "failed 0 Later the server is building this app again" || len(ranges) != 1 {
+		t.Fatalf("a file that is not ready: %s %q", got, ranges)
 	}
 	if got := get(sha, 4, 0, 404); !strings.Contains(got, "Refused download refused: HTTP 404") || len(ranges) != 1 {
 		t.Fatalf("404: %s %q", got, ranges)

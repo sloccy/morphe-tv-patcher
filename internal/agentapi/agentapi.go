@@ -464,7 +464,8 @@ func (s *Server) apkFile(w http.ResponseWriter, r *http.Request, a store.Agent) 
 	for _, d := range s.Store.Desired(a.DeviceID) {
 		if d.SHA256 == sha {
 			if s.Servable != nil && !s.Servable(d) {
-				fail(w, http.StatusServiceUnavailable, "the server no longer has this file and is building it again; the next check gets it")
+				w.Header().Set("Retry-After", "300")
+				fail(w, http.StatusServiceUnavailable, "the server is building this app again")
 				return
 			}
 			serveFile(w, r, d.File, d.Package+".apk")

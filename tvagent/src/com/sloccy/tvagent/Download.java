@@ -28,6 +28,16 @@ final class Download {
         Refused(String why) { super(why); }
     }
 
+    /** The server is there and will have the file later: nothing is wrong, and asking a few times now does not help. */
+    static final class Later extends IOException {
+        final long seconds;
+
+        Later(String why, long seconds) {
+            super(why);
+            this.seconds = seconds;
+        }
+    }
+
     static File part(File dest) { return new File(dest.getPath() + ".part"); }
 
     /** The downloads in dir, finished or not, that are of none of these checksums. */
@@ -62,11 +72,11 @@ final class Download {
                 if (resumed == 0 || clean) throw new Refused(why);
                 clean = true; // the kept piece may have been the bad one
                 log.accept("  " + why + "; starting over");
-            } catch (Refused e) {
+            } catch (Refused | Later e) {
                 throw e;
             } catch (IOException e) {
                 log.accept("  download interrupted after " + part.length() + " bytes: " + e);
-                if (n >= attempts) throw new IOException("the download stopped " + n + " times, the last time after " + part.length() + " bytes; the next check goes on from there (" + e + ")", e);
+                if (n >= attempts) throw new IOException("the download stopped " + n + " times, the last time after " + part.length() + " bytes; the next check goes on from there (" + e.getMessage() + ")", e);
                 Thread.sleep(pauseMs << (n - 1));
             }
         }
@@ -96,7 +106,9 @@ final class Download {
             if (code != 200 && code != 206) {
                 String body = text(c.getErrorStream());
                 log.accept("HTTP GET " + url + " -> " + code + "  body: " + body);
-                String why = "download refused: HTTP " + code + " " + body;
+                long later = c.getHeaderFieldInt("Retry-After", 0);
+                if (code == 503 && later > 0) throw new Later(said(body), later);
+                String why = "download refused: HTTP " + code + " " + said(body);
                 if (code >= 500 || code == 429 || code == 408) throw new IOException(why); // a proxy or server having a moment
                 throw new Refused(why);
             }
@@ -125,6 +137,13 @@ final class Download {
         } finally {
             c.disconnect();
         }
+    }
+
+    /** The sentence in the server's {"error":"..."}, or the answer as it is. */
+    private static String said(String body) {
+        int a = body.indexOf("{\"error\":\"");
+        int b = body.lastIndexOf("\"}");
+        return a == 0 && b > 10 ? body.substring(10, b) : body;
     }
 
     private static boolean startsAt(String contentRange, long at) {

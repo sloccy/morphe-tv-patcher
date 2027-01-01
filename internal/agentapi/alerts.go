@@ -65,7 +65,7 @@ func kindOf(msg string) string {
 			return "install:" + s[1]
 		}
 		return "install"
-	case has("download", "java.net.", "timeout", "timed out", "econn", "unable to resolve"):
+	case has("download", "java.net.", "failed to connect", "timeout", "timed out", "econn", "unable to resolve"):
 		return "download"
 	}
 	return "other"

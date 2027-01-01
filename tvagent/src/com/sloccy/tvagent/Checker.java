@@ -211,11 +211,16 @@ final class Checker {
                 if (only != null && !only.equals(e.optString("package"))) continue;
                 try {
                     process(e, skipPlaying);
+                } catch (Download.Later ex) {
+                    String pkg = e.optString("package");
+                    log.line("    " + ex.getMessage() + ": asking again in " + ex.seconds + " s");
+                    item(pkg, e.optString("name", pkg), "deferred", ex.getMessage() + "; it comes by itself");
+                    Scheduler.now(ctx, Scheduler.RETRY, ex.seconds * 1000L);
                 } catch (Exception ex) {
                     String pkg = e.optString("package");
                     log.error("checking " + pkg, ex);
-                    item(pkg, e.optString("name", pkg), "failed", ex.toString());
-                    problems.add(new Problem("app:" + pkg, e.optString("name", pkg) + ": " + ex, true));
+                    item(pkg, e.optString("name", pkg), "failed", plain(ex));
+                    problems.add(new Problem("app:" + pkg, e.optString("name", pkg) + ": " + plain(ex), true));
                 }
             }
             oldHelper();
@@ -880,6 +885,12 @@ final class Checker {
     }
 
     // ---- messages ----
+
+    /** What went wrong without Java's name for it, unless the message says nothing on its own. */
+    private static String plain(Exception e) {
+        String m = e.getMessage();
+        return m == null || m.length() < 20 ? e.toString() : m;
+    }
 
     private static String stamp() {
         return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());

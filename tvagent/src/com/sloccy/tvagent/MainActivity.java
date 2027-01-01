@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private LinearLayout homePending;
     private TextView homePendingText;
     private Button homeFix;
+    private ScrollView leftScroll;     // the status and the buttons; null when the page stacks
     private ScrollView appsScroll;     // the list on the right of the home screen; null when the page stacks
     private final List<Button> homeButtons = new ArrayList<>();
     private Button lastLeft;           // the button D-pad left returns to
@@ -163,6 +164,7 @@ public final class MainActivity extends Activity {
         labels.clear();
         homeMain = null;
         appsScroll = null;
+        leftScroll = null;
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Ui.BG);
         sv.setFillViewport(true);
@@ -646,11 +648,11 @@ public final class MainActivity extends Activity {
 
         LinearLayout left = Ui.column(this);
         if (wide) {
-            ScrollView sv = Ui.noClip(new ScrollView(this)); // a long message must not push the buttons off the screen for good
-            sv.setVerticalScrollBarEnabled(false);
-            sv.setFocusable(false);
-            sv.addView(left, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            body.addView(sv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5f));
+            leftScroll = Ui.noClip(new ScrollView(this)); // a long message must not push the buttons off the screen for good
+            leftScroll.setVerticalScrollBarEnabled(false);
+            leftScroll.setFocusable(false);
+            leftScroll.addView(left, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            body.addView(leftScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5f));
         } else {
             body.addView(left, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
@@ -752,6 +754,14 @@ public final class MainActivity extends Activity {
                         target.requestFocus();
                         return true;
                     }
+                } else if ((k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) && f instanceof Button && homeButtons.contains(f)) {
+                    // up and down stay among the buttons: the nearest thing above the first one is an app, where OK reinstalls it
+                    int step = k == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1;
+                    int i = homeButtons.indexOf(f) + step;
+                    while (i >= 0 && i < homeButtons.size() && !homeButtons.get(i).isShown()) i += step;
+                    if (i >= 0 && i < homeButtons.size()) homeButtons.get(i).requestFocus();
+                    else if (step < 0 && leftScroll != null) leftScroll.smoothScrollTo(0, 0);
+                    return true;
                 } else if (k == KeyEvent.KEYCODE_DPAD_LEFT && inList(f) && target != null) {
                     target.requestFocus();
                     return true;

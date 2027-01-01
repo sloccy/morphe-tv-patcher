@@ -190,6 +190,10 @@ func TestManifestListsWhatTheDeviceShouldHaveAndServesOnlyThose(t *testing.T) {
 	if w.Code != http.StatusOK || w.Body.String() != "patched apk bytes" {
 		t.Fatalf("download: %d %q", w.Code, w.Body)
 	}
+	r.srv.Servable = func(store.Desired) bool { return false } // the file is gone from the server's disk
+	if w = r.do("GET", m.Packages[0].URL, tok, nil); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("a file being built again: %d %v", w.Code, w.Header())
+	}
 	if w := r.do("GET", "/agent/apk/"+strings.Repeat("0", 64), tok, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("a file nobody listed was served: %d", w.Code)
 	}
