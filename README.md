@@ -236,7 +236,7 @@ does not set that up and does not need it: it only offers a second port that is 
 3. On the TV, download the app from `https://tv.example.com/agent.apk`, install it, and when it asks for the server type
    `https://tv.example.com` (with the `https://`).
 4. The TV shows a 6-digit code. Get it from whoever is at the TV and type it on your page, under **Internet pairing
-   requests**. Then pick its apps and press **Run now** as usual.
+   requests**. Then pick its apps and press **Save** as usual.
 
 With a Cloudflare Tunnel, for example, the ingress rules are:
 
