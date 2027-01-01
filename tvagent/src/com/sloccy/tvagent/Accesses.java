@@ -143,6 +143,35 @@ final class Accesses {
         return l;
     }
 
+    /** Notes which of them are on, to tell later whether a restart lost one. */
+    static void remember(Context c, Prefs prefs) {
+        List<String> off = missing(c);
+        StringBuilder on = new StringBuilder();
+        for (String k : ESSENTIAL) {
+            if (!off.contains(k) && !k.equals("puppet")) on.append(k).append(' ');
+        }
+        prefs.put("access_on", on.toString().trim());
+        prefs.putInt("access_boot", boots(c));
+    }
+
+    /**
+     * What was on before the device restarted and is off now: Android writes these switches to disk late, so a TV that
+     * loses power soon after they were set forgets them. One that went off without a restart was switched off by a person.
+     */
+    static List<String> lost(Context c, Prefs prefs) {
+        List<String> l = new ArrayList<>();
+        if (prefs.getInt("access_boot", 0) == boots(c)) return l;
+        List<String> was = java.util.Arrays.asList(prefs.get("access_on").split(" "));
+        for (String k : missing(c)) {
+            if (was.contains(k)) l.add(k);
+        }
+        return l;
+    }
+
+    private static int boots(Context c) {
+        return Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+    }
+
     static Access byKey(Context c, String key) {
         for (Access a : all(c)) {
             if (a.key.equals(key)) return a;

@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
     private LinearLayout homeApps;
     private LinearLayout homePending;
     private TextView homePendingText;
+    private Button homeFix;
     private ScrollView appsScroll;     // the list on the right of the home screen; null when the page stacks
     private final List<Button> homeButtons = new ArrayList<>();
     private Button lastLeft;           // the button D-pad left returns to
@@ -111,7 +112,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         checkLaunch();
         refreshLabels(); // a permission may have been granted on the screen we just came back from
-        if (!prefs.paired() && screen == Screen.PERMISSION && Accesses.missing(this).isEmpty()) showServer();
+        if (screen == Screen.PERMISSION && Accesses.missing(this).isEmpty()) afterPermission();
         settingUp = false;
         ui.postDelayed(tick, 1000);
     }
@@ -429,15 +430,20 @@ public final class MainActivity extends Activity {
     // ---- setup wizard ----
 
     private void showPermission() {
-        screen(Screen.PERMISSION, "Set up TV Patcher", "Step 1 of 3 · One switch");
+        screen(Screen.PERMISSION, "Set up TV Patcher", prefs.paired() ? "One switch" : "Step 1 of 3 · One switch");
         text("Choose the first button, then TV Patcher at the end of the list, and switch it on. TV Patcher switches on the others "
                 + "itself and comes back here. From then on it updates your apps without asking you anything.", 20, Ui.FG, false);
         space(8);
         permissionRows();
         space(8);
-        Button next = button("Next", true, this::showServer);
+        Button next = button(prefs.paired() ? "Done" : "Next", true, this::afterPermission);
         if (Accesses.missing(this).isEmpty()) next.requestFocus();
         else focusFirst();
+    }
+
+    private void afterPermission() {
+        if (prefs.paired()) showHome();
+        else showServer();
     }
 
     private void showServer() {
@@ -639,8 +645,15 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout left = Ui.column(this);
-        body.addView(left, wide ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5f)
-                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (wide) {
+            ScrollView sv = Ui.noClip(new ScrollView(this)); // a long message must not push the buttons off the screen for good
+            sv.setVerticalScrollBarEnabled(false);
+            sv.setFocusable(false);
+            sv.addView(left, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            body.addView(sv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5f));
+        } else {
+            body.addView(left, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         LinearLayout status = Ui.card(this);
         status.addView(Ui.sectionTitle(this, "Status"));
@@ -661,10 +674,14 @@ public final class MainActivity extends Activity {
         left.addView(homePending, Ui.gap(this, 14));
 
         homeButtons.clear();
+        homeFix = Ui.button(this, "", true, () -> {
+            if (!PuppetService.grant(this, Accesses.missing(this))) showPermission();
+        });
+        homeFix.setVisibility(View.GONE);
         Button check = Ui.button(this, "Check now", true, () -> background("manual (Check now)", true, null));
         Button settings = Ui.button(this, "Settings", false, this::showSettings);
         Button logs = Ui.button(this, "Logs", false, this::showLogs);
-        for (Button b : new Button[]{check, settings, logs}) {
+        for (Button b : new Button[]{homeFix, check, settings, logs}) {
             b.setId(View.generateViewId());
             homeButtons.add(b);
             final Button self = b;
@@ -672,7 +689,7 @@ public final class MainActivity extends Activity {
                 lastLeft = self; // D-pad left from the list comes back to the button it left from
                 pointListAtLeft();
             });
-            left.addView(b, Ui.gap(this, b == check ? 14 : 10));
+            left.addView(b, Ui.gap(this, b == check || b == homeFix ? 14 : 10));
         }
         lastLeft = check;
 
@@ -699,7 +716,7 @@ public final class MainActivity extends Activity {
         homeSig = "";
         appsSig = "";
         refreshHome(true);
-        check.requestFocus();
+        (homeFix.getVisibility() == View.VISIBLE ? homeFix : check).requestFocus();
     }
 
     /** The button D-pad left should land on: the one the person came from if it is still on screen, else the first that is. */
@@ -782,6 +799,13 @@ public final class MainActivity extends Activity {
     private void refreshHome(boolean force) {
         if (homeMain == null) return;
         boolean running = Checker.running();
+        List<String> off = Accesses.missing(this);
+        homeFix.setVisibility(off.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!off.isEmpty()) {
+            StringBuilder b = new StringBuilder("Switch on: ");
+            for (String k : off) b.append(b.length() > 11 ? ", " : "").append(Accesses.byKey(this, k).name);
+            homeFix.setText(b);
+        }
         String res = prefs.get("last_result");
         long at = prefs.getLong("last_check_at", 0);
         String items = prefs.get("items_json");
@@ -810,14 +834,20 @@ public final class MainActivity extends Activity {
         homeNext.setText("Checks every " + prefs.intervalMinutes() + " minutes" + (at == 0 ? "" : ", next about " + when(at + prefs.intervalMinutes() * 60_000L)));
 
         int n = 0;
+        boolean uninstall = false;
         try {
-            n = new JSONArray(pend.isEmpty() ? "[]" : pend).length();
+            JSONArray arr = new JSONArray(pend.isEmpty() ? "[]" : pend);
+            for (int i = 0; i < arr.length(); i++) {
+                String kind = arr.getJSONObject(i).optString("kind");
+                uninstall |= kind.equals("uninstall");
+                if (kind.equals("confirm") || kind.equals("uninstall")) n++; // the rest is not waiting for an answer
+            }
         } catch (Exception ignored) { /* none */ }
         homePending.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
         if (n > 0) {
             homePendingText.setText(n + (n == 1 ? " change is" : " changes are") + " waiting for Android's confirmation. TV Patcher finishes "
                     + (n == 1 ? "it" : "them") + " by itself" + (Puppet.connected ? "" : "; switch on “Operate the TV for you” and it can do it in the background")
-                    + ". Uninstalling an app means logging in to it again.");
+                    + "." + (uninstall ? " Uninstalling an app means logging in to it again." : ""));
         }
 
         if (!items.equals(appsSig)) {

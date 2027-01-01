@@ -173,6 +173,7 @@ final class Checker {
             } else if (prefs.getInt("puppet_was_on", 0) == 1) {
                 problems.add(new Problem("puppet", "The accessibility service (\"Operate the TV for you\") is switched off, so installs that need a button pressed will wait until it is switched on again in Settings → Accessibility, or from TV Patcher's Settings.", false));
             }
+            repairAccess();
             flushOutbox();
             step("Asking the server");
             JSONObject m;
@@ -236,6 +237,25 @@ final class Checker {
             finish(false);
             return false;
         }
+    }
+
+    /** Switches back on what a restart made Android forget, before anything needs it. */
+    private void repairAccess() throws InterruptedException {
+        List<String> lost = Accesses.lost(ctx, prefs);
+        if (lost.isEmpty()) {
+            Accesses.remember(ctx, prefs);
+            return;
+        }
+        log.line("off since the restart: " + lost);
+        if (!Puppet.connected || !DeviceFacts.screenOn(ctx) || (launcher == null && DeviceFacts.viewing(ctx))) return; // the next check looks again
+        step("Switching on what Android forgot in the restart");
+        // right after a restart the TV's own home screen still has to come up, and it would cover the settings
+        long early = 30_000L - android.os.SystemClock.elapsedRealtime();
+        if (early > 0) Thread.sleep(early);
+        if (!PuppetService.grant(ctx, lost, launcher != null)) return;
+        long until = System.currentTimeMillis() + 3 * 60_000L;
+        while (PuppetService.granting() && System.currentTimeMillis() < until) Thread.sleep(500);
+        log.line("access now: still off " + Accesses.missing(ctx));
     }
 
     /**
@@ -552,7 +572,7 @@ final class Checker {
             } else {
                 offered.remove(sha); // nothing to download for it
                 dropFiles(Download.leftovers(ctx.getCacheDir(), offered));
-                item(pkg, name, "current", "up to date (" + haveShown + ")", haveShown, version);
+                item(pkg, name, "current", "up to date", haveShown, version);
                 return;
             }
         }
@@ -579,7 +599,7 @@ final class Checker {
             }
         }
         if (!DeviceFacts.canInstall(ctx)) {
-            String why = "TV Patcher is not allowed to install apps yet: open Settings in TV Patcher and grant “Install unknown apps”.";
+            String why = "“Install apps” is switched off for TV Patcher on this TV. Open TV Patcher there to switch it on.";
             item(pkg, name, "pending", why, haveShown, version);
             addPending(pkg, ip, name, "permission", why);
             return;
@@ -832,6 +852,13 @@ final class Checker {
                 return;
             }
             log.line("a newer TV Patcher is offered: " + want + " (this is " + have + ")");
+            if (!DeviceFacts.canInstall(ctx)) {
+                String why = "TV Patcher cannot update itself: “Install apps” is switched off for it on this TV. Open TV Patcher there to switch it on.";
+                addPending(SELF, SELF, "TV Patcher", "permission", why);
+                prefs.put("pending_json", pending.toString());
+                prefs.put("self_problem", why);
+                return;
+            }
             step("Updating TV Patcher itself");
             File apk = fetch(prefs.server() + a.getString("url"), a.getString("sha256").toLowerCase(Locale.ROOT), a.optLong("size"), "TV Patcher");
             Installer.Result r = Installer.install(ctx, apk, SELF, confirmLauncher(), log);

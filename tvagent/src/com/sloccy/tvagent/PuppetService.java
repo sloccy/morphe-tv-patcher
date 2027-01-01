@@ -40,6 +40,8 @@ public final class PuppetService extends AccessibilityService {
     private long lastEventLog;
 
     // the run of grants
+    private static volatile boolean granting;
+    private boolean thenApp;
     private List<Accesses.Access> queue;
     private int qi;
     private long taskStart;
@@ -60,6 +62,7 @@ public final class PuppetService extends AccessibilityService {
     @Override
     public void onCreate() {
         super.onCreate();
+        granting = false; // whatever an earlier instance was doing ended with it
         Puppet.init(this);
         Puppet.line("service created");
     }
@@ -191,14 +194,25 @@ public final class PuppetService extends AccessibilityService {
         return s != null && s.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
     }
 
-    /** Starts switching on every access in keys that is off. Called from the app's screen. */
+    /** Starts switching on every access in keys that is off, and opens the app again at the end. Called from the app's screen. */
     static boolean grant(Context c, List<String> keys) {
+        return grant(c, keys, true);
+    }
+
+    static boolean granting() {
+        return granting;
+    }
+
+    static boolean grant(Context c, List<String> keys, boolean thenApp) {
         PuppetService s = instance;
-        if (s == null) return false;
+        if (s == null || granting) return false;
+        granting = true;
         s.main.post(() -> {
             try {
+                s.thenApp = thenApp;
                 s.begin(c, keys);
             } catch (Throwable t) {
+                granting = false;
                 Puppet.line("could not start: " + t);
             }
         });
@@ -592,10 +606,15 @@ public final class PuppetService extends AccessibilityService {
     private void finishRun() {
         StringBuilder b = new StringBuilder();
         for (String r : report) b.append(r).append('\n');
-        new Prefs(this).put("grant_report", b.toString().trim());
+        Prefs prefs = new Prefs(this);
+        prefs.put("grant_report", b.toString().trim());
+        Accesses.remember(this, prefs);
         Puppet.line("finished granting:\n" + b);
         queue = null;
+        granting = false;
         listen(10_000L);
+        if (!thenApp) return;
+        if (prefs.paired()) Scheduler.now(this, Scheduler.NOW, 0); // what was waiting for this can go on
         Intent back = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         try {
             startActivity(back);
