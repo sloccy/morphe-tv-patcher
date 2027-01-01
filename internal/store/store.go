@@ -1,6 +1,6 @@
 // Package store keeps everything that must survive restarts: the devices and apps you chose
 // (settings.json), what has been installed and what we learned about each app (state.json),
-// and the last working wireless-debugging port per device. All in one data volume.
+// and the apps on the TVs with what each should have (agents.json). All in one data volume.
 package store
 
 import (

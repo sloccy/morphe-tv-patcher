@@ -28,6 +28,9 @@ now installed; Temurin 21, lint v2.16.0, and FlareSolverr remain optional.
 
 ## Current engineering mission
 
-Phase 0 is complete. The current highest-priority improvement is the Telegram
-notification policy in `MORPHE_IMPROVEMENT_PROMPT.md`; track implementation and
-verification in `IMPROVEMENT_LOG.md`.
+- [x] Telegram notification policy (handed over, then reviewed and extended).
+- [x] Delivery, state and key safety; recovery from restarts, damage and hangs.
+- [x] Health of each TV, shared by the alerts and the page; install history.
+- [x] TV app version 29: resumable downloads and fuller reports.
+- [ ] Independent review of the commits after `ce5b61c`.
+- [ ] Try version 29 on a real TV (steps in `IMPROVEMENT_LOG.md`).

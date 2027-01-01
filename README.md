@@ -104,7 +104,19 @@ for an app installed by Morphe Manager) is removed this way, which logs you out 
 "next update after ..." on the TV and the page. **Run now** and **Check now** ignore the wait, and an app that is not
 installed yet never waits.
 
-**Telegram notification policy.** Successful APK installations do not send Telegram messages. The TV app leaves them in its Status screen and log; problems stay there too, and a debug log is sent only when you ask for it. The server sends problem messages and one offline alert after `AGENT_ALERT_AFTER` (default **168 hours**). Reconnecting silently clears an offline alert: there is no repeated daily message and no recovery message. A separate stale-update alert pauses after a 24-hour check-in gap and restarts its wait on reconnect, so it does not compete with the offline alert. The server gives each TV the bot token and chat id when you approve it; the token is stored in the app's private storage.
+**When you get a Telegram message.** Silence means everything works. Installs, updates, restarts, TVs that are off for a few days
+and problems that went away by themselves are never messages; the page shows them. You get **one** message, and no more until the
+problem has cleared and come back, when:
+
+- a TV has not checked in for `AGENT_ALERT_AFTER` (default **7 days**). Its return is silent. Time during which the server itself was off does not count;
+- a TV reports the same failure (no space, a refused install, a download that keeps failing, TV Patcher crashing) at three checks or more over at least six hours;
+- something has waited three days for a button press on the TV, or an update has not been installed for `AGENT_STALE_AFTER`. That wait starts again after a TV has been away for a day;
+- an app cannot be downloaded in three runs in a row, or a file has the wrong signature (at once);
+- a patch does not apply (at once), the signing key is missing, the disk is almost full, or a run crashed.
+
+A message that Telegram does not take is kept in `state/outbox.json` and tried again for up to a week, also after a restart; the page says when
+messages are stuck. The TV app sends nothing by itself: it reports to the server, and sends its debug log only when you ask for it. The server gives
+each TV the bot token and chat id for that when you approve it; the token is stored in the app's private storage.
 
 **On the TV.** Status (what is installed, what was wanted, the last check), **Check now**,
 Settings (check interval, install while playing, Telegram on/off/test/own bot, permissions, server,
@@ -174,9 +186,9 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
 
   **What `WRITE_SECURE_SETTINGS` buys.** It is the one permission a person cannot grant on any screen, only over ADB. With it, if the
   accessibility service ("Operate the TV for you") is ever switched off (force-stop, an Android update, a stray click), the next check
-  switches it back on by itself instead of sending a Telegram message and waiting for you. The app uses it for that one setting
+  switches it back on by itself instead of waiting for you. The app uses it for that one setting
   (adding itself to the enabled accessibility services, keeping the others) and nothing else. It does not make installs silent and
-  it is not root. Without the grant nothing changes: you get the message and switch it on by hand. The grant is kept across reboots
+  it is not root. Without the grant the page says it is off, and you switch it on by hand. The grant is kept across reboots
   and updates; it is lost if the app is uninstalled or its data is cleared (run the line again). Needs app version 19 or later,
   since the app has to declare the permission before Android lets ADB grant it. Check it with
   `adb shell dumpsys package com.sloccy.tvagent | grep WRITE_SECURE` (`granted=true`); take it back with `pm revoke` on the same line.
@@ -387,7 +399,8 @@ cryptographically and files are refused; `ALLOW_UNVERIFIED_SIGNATURES=true` acce
 (certificates are still compared), for runs outside the image.
 
 Temporary download failures alert on Telegram only after 3 cycles in a row (then once, until it has worked again); a
-wrong signature or a phone build alerts at once. A patching failure also alerts once, until that build has worked again,
+wrong signature or a phone build alerts at once, even if the download problem was reported already. A patch that does not
+apply alerts once, until that build has worked again; a patcher that crashed or ran out of memory gets 3 cycles first;
 and an app its patch repository stops supporting is reported once after 3 cycles.
 
 ## Configuration (environment)
@@ -434,7 +447,17 @@ tv-patcher healthcheck | version
 ```
 
 Force a run in a container: `docker compose exec tv-patcher tv-patcher once --force`
-(or press **Run now** with "reinstall everything" ticked).
+(or press **Run now** with "reinstall everything" ticked). While the server is running, `once`
+asks it for the run and prints the results; `--dry-run`, `--no-device` and the debugging commands work beside it and change none of its files.
+Two servers cannot use the same data folder: the second waits 30 seconds for the first to stop, then gives up.
+
+### If something happens to the data folder
+
+- Each file in `state/` has a `.bak`, the version before its last change. A file that is damaged or missing is replaced by it at start-up (the
+  damaged one is kept as `.damaged`). With no usable copy the server refuses to start instead of forgetting your TVs.
+- If `keystore/morphe.keystore` disappears, updates pause and you get a message: with a new key every app would have to be uninstalled, logins
+  included. Restore the file. If it is lost for good, delete `state/signing-key.sha256` and press Run now to start over with a new key.
+- Everything under `work/` can be deleted: files the TVs still need are built again at the next run.
 
 ## Development
 

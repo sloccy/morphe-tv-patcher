@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,9 @@ func (r *Runner) signingKey() error {
 	switch {
 	case err == nil:
 		if strings.TrimSpace(string(was)) != sum {
-			return os.WriteFile(known, []byte(sum+"\n"), 0o600)
+			if err := os.WriteFile(known, []byte(sum+"\n"), 0o600); err != nil {
+				slog.Warn("could not note which signing key is in use", "err", err)
+			}
 		}
 		return nil
 	case !errors.Is(err, os.ErrNotExist):
