@@ -138,6 +138,14 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		}
 		if in, ok := row.Installs[pkg]; !ok || in.ContentID != w.ContentID {
 			waiting++
+			if a.Report == nil {
+				continue
+			}
+			for _, it := range a.Report.Items { // it may be holding it back on purpose, and says why
+				if it.Package == pkg && it.State == "deferred" && it.Message != "" {
+					h.Reasons = append(h.Reasons, name(pkg)+": "+it.Message)
+				}
+			}
 		}
 	}
 	planned := 0 // what the next run changes

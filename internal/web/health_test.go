@@ -48,6 +48,11 @@ func TestHealthOfATV(t *testing.T) {
 		{"to install", nil, func(st *store.Store, _ *fakeBackend, id string) {
 			_ = st.SetDesiredBatch(id, map[string]store.Desired{pkg: {Package: pkg, ContentID: "1:b", APKVersion: "2"}})
 		}, "updating", "busy", ""},
+		{"held back on purpose", func(a *store.Agent) {
+			a.Report.Items = []store.AgentItem{{Package: pkg, State: "deferred", Message: "next update after Sat 15:56"}}
+		}, func(st *store.Store, _ *fakeBackend, id string) {
+			_ = st.SetDesiredBatch(id, map[string]store.Desired{pkg: {Package: pkg, ContentID: "1:b", APKVersion: "2"}})
+		}, "updating", "busy", "next update after Sat 15:56"},
 		{"installed", nil, func(st *store.Store, _ *fakeBackend, id string) {
 			_ = st.SetDesiredBatch(id, map[string]store.Desired{pkg: {Package: pkg, ContentID: "1:b", APKVersion: "2"}})
 			_ = st.RecordInstall(id, pkg, "Netflix", store.Install{APKVersion: "13.0.1 build 25028", ContentID: "1:b", InstalledAt: ago(time.Hour)})
