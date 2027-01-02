@@ -496,9 +496,9 @@ func TestAnAppOnlyOnGooglePlayIsReportedAtOnce(t *testing.T) {
 		if rg.r.again {
 			t.Error("it is tried again soon")
 		}
-	}
-	if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "Add the file") {
-		t.Errorf("one message that says what to do: %q", rg.notes)
+		if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "Add the file") { // after the first run, and no more after the others
+			t.Fatalf("one message that says what to do: %q", rg.notes)
+		}
 	}
 	rg.fetchErrFor[prime] = &sources.FetchError{Attempts: []string{"paused"}, Blocked: true}
 	rg.r.Run(context.Background(), Options{})
