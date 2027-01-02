@@ -194,6 +194,9 @@ A repeat of the whole device run failed once: an update waited with "until you a
 
 The whole device run passed again with this version on Android 11, 12, 13 and 14, and so did the update from version 27 on 14.
 
+**Deep standby** (Android 14 emulator, asleep, off the charger, Doze forced, no check forced): an update was installed 25 minutes after it was ready, with a 15 minute interval; the
+TV stayed asleep and in Doze. Alarms are inexact, so a check can come up to three quarters of an interval late.
+
 **A file added by hand** was tried with the real programs and APKMirror switched off: another app's file and a file that is no app are refused with the reason, the right one is
 patched and offered to the TV without another click.
 
@@ -202,6 +205,6 @@ patched and offered to the TV without another click.
 - **The Clone Netflix patch needs the original Netflix on the TV.** In the emulator the clone crashed each time the original was missing and opened when it was back (README).
 - **Netflix with the ad patches does not open on the Android 14 emulator; without them it does, and so does the original.** It stops as the patch loads its injection library (Frida), inside the emulator's ARM translation.
   Whether it opens on a real TV was not checked here. Patched Prime Video does open on 14.
-- **No real TV was used**, so makers' own changes to Android (Shield, onn) are not covered by this round; nor is a day in standby.
+- **No real TV was used**, so makers' own changes to Android (Shield, onn) are not covered by this round; nor is a whole day in standby (half an hour of forced Doze on the emulator is, above).
 - Five apps were not downloaded (above). FlareSolverr was not started; its client is tested against a pretend one.
 - The real Telegram service was not used. The arm64 image was not built here (CI does).
