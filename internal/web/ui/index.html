@@ -173,6 +173,9 @@ function when(iso) {
   return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+// Where a TV finds the download page. Opened on the server itself, this page has an address that would lead a TV to itself.
+const tvAddress = () => "http://" + (/^(localhost|127\.|\[::1\])/.test(location.hostname)
+  ? "<this server's address>" + (location.port && ":" + location.port) : location.host) + "/d";
 const mapEq = (a, b) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 const setEq = (a, b) => a.size === b.size && [...a].every(v => b.has(v));
 const toChoices = m => [...m].map(([pkg, src]) => ({ package: pkg, source: src }));
@@ -596,7 +599,7 @@ function deviceCard(dev) {
       h("span", { class: "sub" }, dev.host || "paired over the internet"), pairChip),
     healthLine(dev),
     step ? h("div", { class: "stepline", role: "status" }, step + "…") : null,
-    agentLine(dev) || h("div", { class: "reachline" }, "In the TV's web browser open tv.sloccy.com/d (or http://" + location.host + "/d), install it and open it; it pairs with this entry."),
+    agentLine(dev) || h("div", { class: "reachline" }, "In the TV's web browser open tv.sloccy.com/d (or " + tvAddress() + "), install it and open it; it pairs with this entry."),
     h("div", { class: "row gap-top" },
       h("button", { id: "run-" + dev.id, disabled: busy.has("run-" + dev.id), title: dev.agent ? "Builds what is needed and tells the TV; it installs at its next check" : null, onclick: () => doRun(dev.id, dev.name) }, "Run now"),
       dev.agent ? h("button", { id: "slog-" + dev.id, disabled: busy.has("slog-" + dev.id), title: "The TV sends its debug log to Telegram and to this page at its next check", onclick: () => doSendLog(dev) }, "Ask for log") : null,
@@ -1091,7 +1094,7 @@ function devicesSection() {
     h("div", { class: "row sec-head" },
       h("h2", { class: "grow" }, "Devices"),
       dirtyCount > 1 ? h("button", { class: "primary", id: "saveall", disabled: devs.some(d => busy.has("save-" + d.id)), onclick: doSaveAll }, "Save all (" + dirtyCount + ")") : null),
-    devs.length ? devs.map(deviceCard) : h("div", { class: "card empty" }, "No devices yet. In the TV's web browser open tv.sloccy.com/d (or http://" + location.host + "/d), install TV Patcher and open it; the TV appears under “Waiting TVs” above, or pairs itself."));
+    devs.length ? devs.map(deviceCard) : h("div", { class: "card empty" }, "No devices yet. In the TV's web browser open tv.sloccy.com/d (or " + tvAddress() + "), install TV Patcher and open it; the TV appears under “Waiting TVs” above, or pairs itself."));
 }
 
 async function doNotifyTest() {
