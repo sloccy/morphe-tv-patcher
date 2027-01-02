@@ -65,7 +65,7 @@ The app needs **Android 11 or newer**, which includes the NVIDIA Shield (see [On
 2. Open **TV Patcher** on the TV. The wizard has three short steps. *One switch*: the first button opens Android's
    Accessibility settings, where you switch **TV Patcher** on (on Android 11 it opens Settings, and the way there is shown);
    it then switches on everything else it needs by itself, in under a minute, and comes back. *The server*: found by itself, one press.
-   *The name*: press **Start pairing**. If the TV refuses the switch, the wizard says so and asks for two others instead
+   *The name*: press **Start pairing**. If the switch goes off again by itself, press **Go on without this switch**: two others then do instead
    (see [Restricted settings](#what-was-learned-on-a-real-tv-onn-4k-pro-android-14)).
 3. That is all: a TV on your network **pairs itself**. It becomes the device already at its address, else
    the one with its name, else a new one. Then tick its apps and press **Save**. Under **Pairing** on
@@ -162,7 +162,7 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   turns itself off. Google's Android TV 14 does; its Android TV 13 did not when tried, and 11 and 12 do not have the block. An app cannot
   read or change that state, a phone's *Allow restricted settings* menu is not on the TV's app page, and reinstalling does not lift it. Only ADB does, once:
   `adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow`, then press the switch again.
-  **TV Patcher works without it:** the wizard then asks for **Install apps** and **Usage access**. Android asks you once for each new
+  **TV Patcher works without it:** press **Go on without this switch** in the wizard, which then asks for **Install apps** and **Usage access**. Android asks you once for each new
   app, when TV Patcher is open, and updates still come by themselves on Android 12 and newer.
 - **A restart right after setup** can make Android forget the switches, as it writes them to disk late. TV Patcher remembers which were on
   and switches them on again. One you switch off yourself stays off; its home screen then has a button for it.
@@ -478,8 +478,8 @@ make e2e       # the real thing: APKMirror, signature check, Morphe, and a prete
 ```
 
 Needed: Go, `golangci-lint`, and a JDK of 22 or newer (with an older one the tests that run the TV app's own Java classes skip). `make agent` and
-`make e2e` also need the Android SDK (`platforms;android-30`, `platforms;android-35`, `build-tools;35.0.0`) in `.local/android-sdk` or
-`ANDROID_HOME`, and `make e2e` the [Morphe CLI](https://github.com/MorpheApp/morphe-cli/releases) as `.local/morphe/morphe.jar`.
+`make e2e` also need the Android SDK (in `.local/android-sdk` or `ANDROID_HOME`), and `make e2e` the
+[Morphe CLI](https://github.com/MorpheApp/morphe-cli/releases) as `.local/morphe/morphe.jar`; `make tools` fetches both (with `curl` and `jq`).
 `.local` is ignored by git and Docker. Any change to the TV app needs a higher number in `tvagent/version`.
 `GITHUB_API_URL`, `TELEGRAM_API_URL` and `APKMIRROR_BASE_URL` point the whole program at stand-ins for tests.
 

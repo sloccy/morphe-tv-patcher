@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ── Stage 1: build the Go binary ──────────────────────────────────────────────
-FROM golang:1.26-trixie AS builder
+FROM docker.io/library/golang:1.26-trixie AS builder
 
 # The official golang image sets GOTOOLCHAIN=local. The nightly security job can raise the
 # go directive past the image's patch release; let the build fetch that toolchain instead.
@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Morphe is rebuilt at its latest release, like cloudflared in Lantern. CI passes the resolved
 # version (the jar's file name carries it) and a date that busts the layer cache so the weekly
 # rebuild really refreshes it.
-FROM debian:trixie-slim AS tools
+FROM docker.io/library/debian:trixie-slim AS tools
 ARG MORPHE_VERSION
 ARG MORPHE_SHA256
 ARG TOOLS_REFRESH=unset
@@ -40,7 +40,7 @@ RUN echo "tools refresh: ${TOOLS_REFRESH}" && test -n "${MORPHE_VERSION}" && tes
 
 # ── Stage 3: runtime ──────────────────────────────────────────────────────────
 # Morphe needs a Java runtime, apksigner comes from apt, so this is not distroless.
-FROM eclipse-temurin:21-jre-noble
+FROM docker.io/library/eclipse-temurin:21-jre-noble
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       apksigner ca-certificates \

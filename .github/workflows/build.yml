@@ -33,6 +33,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v10
         with:
+          version: v2.15.0  # the one `make lint` was last run with; a newer one must not fail an unchanged repository
           skip-cache: true  # setup-go above manages the cache
 
       - name: Run tests
