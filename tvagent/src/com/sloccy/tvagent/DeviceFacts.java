@@ -172,7 +172,7 @@ final class DeviceFacts {
      * paused or stopped after that or the screen went off. Needs usage access.
      */
     static String foregroundPackage(Context c) {
-        if (Puppet.connected) return Puppet.front; // the accessibility service sees every window change
+        if (Puppet.connected) return PuppetService.frontNow();
         try {
             UsageStatsManager u = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
             if (u == null) return null;

@@ -257,7 +257,27 @@ public final class PuppetService extends AccessibilityService {
 
     private static boolean ignoredFront(String pkg) {
         return pkg.equals("android") || pkg.equals("com.android.systemui") || pkg.contains("inputmethod")
-                || pkg.equals("com.google.android.tv.remote.service") || pkg.equals("com.google.android.katniss");
+                || pkg.equals("com.google.android.tv.remote.service") || pkg.equals("com.google.android.katniss")
+                || pkg.equals("com.google.android.tvrecommendations");
+    }
+
+    /**
+     * The app in front at this moment: the package of the active window, and nothing else of it. The last window event is only
+     * the second choice. Helpers without a screen send such events too (the home screen's recommendations do after a restart),
+     * the home screen sends none afterwards, and an idle TV then counted as watched until someone opened another app.
+     */
+    static String frontNow() {
+        PuppetService s = instance;
+        if (s != null) {
+            try {
+                AccessibilityNodeInfo root = s.getRootInActiveWindow();
+                CharSequence pkg = root == null ? null : root.getPackageName();
+                if (pkg != null && !ignoredFront(pkg.toString())) return pkg.toString();
+            } catch (RuntimeException e) {
+                // the service is being switched off: what it saw last will do
+            }
+        }
+        return Puppet.front;
     }
 
     @Override

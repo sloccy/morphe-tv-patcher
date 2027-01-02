@@ -13,6 +13,7 @@ public final class CheckJob extends JobService {
         new Thread(() -> {
             Prefs prefs = new Prefs(this);
             String why = id == Scheduler.PERIODIC ? "scheduled" : id == Scheduler.NOW ? "after boot or pairing" : "retry";
+            Scheduler.forgetSoon(this);
             boolean ok;
             try {
                 ok = Checker.run(this, why + " (job " + id + ")", false, null);

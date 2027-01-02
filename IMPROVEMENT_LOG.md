@@ -98,11 +98,11 @@ Real GitHub, APKMirror, `apksigner` and Morphe 2.9.0 with patches v1.75.0; the T
 - From Save to ready with the files already downloaded: 70 seconds, a minute of which is the wait for further changes.
 - `resolve`: 8 of the first 10 supported apps were found; Mediaset Infinity was behind a browser check, and no page was found for Mediaset España (Mitele).
 - After an afternoon of testing APKMirror turned this machine away for all 23 apps. The server stayed up, paused as designed and said why for each app. So
-  **downloading the other 21 apps was not verified**.
+  **downloading the other 21 apps was not verified** in this round (see "Every supported app" below).
 - In a browser: pairing with a code, choosing apps, saving, the messages on the way. Over the API: adding a right, a wrong, a damaged and a non-app file, sets, patch
   choices, wake hours, a second repository, TV logs, unpairing, removing, and refusal of other origins, hosts and tokens.
 - The server binary in the published container image (which here is the arm64 one): health check, TV app download, restart. Java cannot run in it on this machine, so
-  patching inside the container was not tried.
+  patching inside the container was not tried in this round (the fourth did).
 
 ### Cleaned up
 
@@ -181,6 +181,21 @@ What this found, all fixed and with tests:
 - "13 problems to look at" when one of them needed a person: only those are counted now.
 
 Not fetched from a page that asks for a browser check: nothing tries to get past one.
+
+### TV app, version 35: a restarted TV that looked watched
+
+A repeat of the whole device run failed once: an update waited with "until you are not watching" on a TV showing its home screen. Two causes, both there before this work:
+
+- The app in front was taken from the last window event. Ten seconds after each restart the home screen's recommendation helper (`com.google.android.tvrecommendations`) sends
+  one without having a screen, and the home screen sends none after it. Until somebody opened another app, every update that needs a confirmation waited. The active window is now
+  asked for when it matters. Seen on the emulator with both answers logged side by side: last event the helper, active window the home screen.
+- Android 14 held short retries back (it may for 31 minutes, to run them with other jobs). Each now has an alarm as well: both first apps were there 97 seconds after they were
+  ticked, with no check forced.
+
+The whole device run passed again with this version on Android 11, 12, 13 and 14, and so did the update from version 27 on 14.
+
+**A file added by hand** was tried with the real programs and APKMirror switched off: another app's file and a file that is no app are refused with the reason, the right one is
+patched and offered to the TV without another click.
 
 ### Outstanding
 

@@ -40,6 +40,8 @@ final class Scheduler {
         if (delayMs > 0) b.setMinimumLatency(delayMs);
         else if (android.os.Build.VERSION.SDK_INT >= 31) Newer.expedite(b); // before 12 it is an ordinary job, which runs shortly
         js.schedule(b.build());
+        // Android holds a job back for up to half an hour to run it together with others, unless the app was just used. An alarm is not.
+        if (delayMs > 0) alarm(c, SOON, delayMs);
     }
 
     /** Looks again when the server said an app will be there, if the check that just ended was told so. */
@@ -51,20 +53,34 @@ final class Scheduler {
 
     /** Arms the backup alarm for one interval from now (replacing the one already armed); inexact, so it is batched with other wake-ups. */
     static void armAlarm(Context c, Prefs prefs) {
+        alarm(c, BACKUP, Math.max(15, prefs.intervalMinutes()) * 60_000L);
+    }
+
+    private static final int BACKUP = 1; // one interval from now
+    private static final int SOON = 2;   // a check wanted before that
+
+    private static PendingIntent wake(Context c, int which) {
+        return PendingIntent.getBroadcast(c, which, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private static void alarm(Context c, int which, long inMs) {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
-        PendingIntent pi = PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        long every = Math.max(15, prefs.intervalMinutes()) * 60_000L;
-        long at = SystemClock.elapsedRealtime() + every;
-        // Always inexact: an hourly check needs no precision, and an exact alarm wakes the CPU on the dot.
-        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
+        // Always inexact: no check needs precision, and an exact alarm wakes the CPU on the dot.
+        if (am != null) am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + inMs, wake(c, which));
+    }
+
+    /** A check is starting: the one that was asked for is not needed as well. */
+    static void forgetSoon(Context c) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) am.cancel(wake(c, SOON));
     }
 
     static void cancelAll(Context c) {
         ((JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE)).cancelAll();
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (am != null) {
-            am.cancel(PendingIntent.getBroadcast(c, 1, new Intent(c, AlarmReceiver.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+            am.cancel(wake(c, BACKUP));
+            am.cancel(wake(c, SOON));
         }
     }
 }
