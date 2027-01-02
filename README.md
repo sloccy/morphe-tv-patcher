@@ -362,7 +362,7 @@ turns out to be a different version or CPU is remembered so it is not downloaded
 variant is tried (at most 3 downloads per app per run). When nothing fits, the message lists what the
 release offered and the page is kept in `/data/work/debug/<package>.html`.
 
-**When a download fails.** Some versions are not on APKMirror at all, only a link to Google Play (BBC iPlayer 1.0.1, for example): the page says so at once, and the file has to be added by hand. APKMirror puts a browser check on some apps' pages, and a few apps are not
+**When a download fails.** Some versions are not on APKMirror at all, only a link to Google Play (BBC iPlayer 1.0.1, for example): the page says so at once. Google Play gives no file either, so it has to be copied from a device that has that version and added by hand. APKMirror puts a browser check on some apps' pages, and a few apps are not
 there at all; neither can be solved from the server. Under **Last run** on the web page, a failed app
 has a link to the APKMirror page: download it in your own browser and add the file with the picker
 beside the link. It is checked on arrival (package, version, TV build, signature), put in the drop

@@ -116,6 +116,8 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 			blocked = append(blocked, name(e.Package))
 		case sources.ErrPlayStore.Error():
 			h.Reasons = append(h.Reasons, name(e.Package)+": "+st.LastFetchError+". Add the file once, under Last run.")
+		case sources.ErrMissing.Error():
+			h.Reasons = append(h.Reasons, name(e.Package)+": "+st.LastFetchError+". The server looks again at every run.")
 		default:
 			h.Reasons = append(h.Reasons, name(e.Package)+": the server cannot get the file: "+st.LastFetchError)
 		}

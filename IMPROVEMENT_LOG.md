@@ -200,6 +200,14 @@ TV stayed asleep and in Doze. Alarms are inexact, so a check can come up to thre
 **A file added by hand** was tried with the real programs and APKMirror switched off: another app's file and a file that is no app are refused with the reason, the right one is
 patched and offered to the TV without another click.
 
+### What the page says about a file it could not get
+
+Checked in a browser at 1100 and 400 pixels against a stand-in for APKMirror:
+
+- An app that is only on Google Play had the link "Download it from APKMirror", to a page without a download. It now links to Google Play and says the file has to be copied from a device.
+- A version APKMirror does not have was reported with a search address and a folder on the server. It now says that the version is not there, or not yet, and that the server looks again.
+- A refused file no longer comes with advice that fits a failed download.
+
 ### Outstanding
 
 - **The Clone Netflix patch needs the original Netflix on the TV.** In the emulator the clone crashed each time the original was missing and opened when it was back (README).

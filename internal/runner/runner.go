@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -766,18 +767,29 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			err = sources.ErrPlayStore
 		case fe != nil && fe.Blocked:
 			err = errors.New(sources.TurnedAway)
+		case fe != nil && fe.Missing:
+			err = sources.ErrMissing
 		}
 		alert := r.noteFailure(fetchKey, err, fatal)
 		n := r.Store.App(fetchKey).FetchFailures
-		msg := fmt.Sprintf("%s: cannot get %s (%d cycle%s in a row): %v. Add the file on the web page, or drop it into %s/ (newest supported version; no fallback to older)",
-			name, newest, n, plural(n), err, filepath.Join(r.Cfg.Input(), pkg))
+		often := ""
+		if n > 1 {
+			often = fmt.Sprintf(" (%d runs in a row)", n)
+		}
+		msg := fmt.Sprintf("%s: cannot get %s%s: %v. The server tries again by itself; you can also add the file here", name, newest, often, err)
+		if fatal { // it stays wrong
+			msg = fmt.Sprintf("%s: a file for %s was refused: %v. Nothing was installed. You can add another file here", name, newest, err)
+		}
 		if fe != nil && fe.Blocked {
 			msg = fmt.Sprintf("%s: %s, so there is no %s yet. It tries again by itself; you can also add the file here", name, sources.TurnedAway, newest)
 		}
 		if playStore {
-			msg = fmt.Sprintf("%s %s: %v. Add the file here once; the rest happens by itself", name, newest, err)
+			msg = fmt.Sprintf("%s %s: %v. If you have this version as a file, add it here once; the rest happens by itself", name, newest, err)
 		}
 		get := r.getURL(pkg, newest, ov.APKMirror)
+		if playStore { // APKMirror's page would only send a person on to here
+			get = "https://play.google.com/store/apps/details?id=" + url.QueryEscape(pkg)
+		}
 		for i, c := range gc {
 			x := res(c, false, msg)
 			x.Retrying = r.unreported(fetchKey)

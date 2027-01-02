@@ -502,6 +502,9 @@ func TestAnAppOnlyOnGooglePlayIsReportedAtOnce(t *testing.T) {
 	}
 	rg.fetchErrFor[prime] = &sources.FetchError{Attempts: []string{"paused"}, Blocked: true}
 	rg.r.Run(context.Background(), Options{})
+	if got := rg.r.Status().Results[0].Get; got != "https://play.google.com/store/apps/details?id="+prime {
+		t.Errorf("the link leads to %q", got)
+	}
 	if got := rg.fetchState(prime).LastFetchError; got != sources.ErrPlayStore.Error() {
 		t.Errorf("recorded as %q", got)
 	}

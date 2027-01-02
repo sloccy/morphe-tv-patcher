@@ -30,6 +30,9 @@ const TurnedAway = "APKMirror is not letting the server download at the moment"
 // ErrPlayStore is what is recorded and shown for a FetchError that is PlayStore: only a person can help.
 var ErrPlayStore = errors.New("APKMirror has no file for it, only a link to Google Play")
 
+// ErrMissing is what is recorded and shown for a FetchError that is Missing.
+var ErrMissing = errors.New("this version is not on APKMirror, or not yet")
+
 // App is what to fetch.
 type App struct {
 	Package      string
@@ -86,6 +89,8 @@ type FetchError struct {
 	NoBuild bool
 	// Blocked means nothing is wrong except that APKMirror turned us away, which passes.
 	Blocked bool
+	// Missing means nothing is wrong except that APKMirror does not have this version.
+	Missing bool
 	// PlayStore means APKMirror only links to Google Play for this version.
 	PlayStore bool
 	// Available lists the CPU builds the release does offer, when a source reported them.
@@ -124,11 +129,12 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 		// the release's other builds.
 		return &Fetched{Verified: v, Detail: detail, LearnedSigner: learned, Available: seenAvail}
 	}
-	blocked := true // as long as nothing else went wrong
+	blocked, missing := true, true // as long as nothing else went wrong
 	note := func(label string, err error) {
 		if !errors.Is(err, apkmirror.ErrBlocked) || errors.Is(err, flaresolverr.ErrUnavailable) {
 			blocked = false
 		}
+		missing = missing && errors.Is(err, apkmirror.ErrNotFound) && !errors.Is(err, apkmirror.ErrNoBuild)
 		playStore = playStore || errors.Is(err, apkmirror.ErrPlayStore)
 		if errors.Is(err, apkmirror.ErrNoBuild) {
 			noBuild = true
@@ -303,6 +309,6 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 	if bestLocal != nil { // downloads failed or found nothing, but a usable (if not ideal) file exists
 		return finish(bestLocal.Verified, bestLocal.Detail), nil
 	}
-	return nil, &FetchError{Attempts: append(attempts, fatals...), Fatal: len(fatals) > 0, NoBuild: noBuild && len(fatals) == 0, Blocked: blocked && len(attempts) > 0,
+	return nil, &FetchError{Attempts: append(attempts, fatals...), Fatal: len(fatals) > 0, NoBuild: noBuild && len(fatals) == 0, Blocked: blocked && len(attempts) > 0, Missing: missing && len(attempts) > 0,
 		PlayStore: playStore && len(fatals) == 0, Available: seenAvail}
 }

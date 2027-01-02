@@ -631,10 +631,11 @@ function deviceCard(dev) {
 // An app the server could not download: get it in this browser, then hand the file over.
 function getFile(dev, r) {
   const scope = "file:" + dev.id + ":" + r.package;
+  const play = r.get.startsWith("https://play.google.com/");
   return h("div", { class: "getfile" },
     h("div", { class: "row gap-top" },
-      h("a", { href: r.get, target: "_blank", rel: "noopener noreferrer" }, "Download it from APKMirror"),
-      h("span", { class: "sub" }, "then add the file:"),
+      h("a", { href: r.get, target: "_blank", rel: "noopener noreferrer" }, play ? "See it on Google Play" : "Download it from APKMirror"),
+      h("span", { class: "sub" }, play ? "Google Play gives no file. Copy the app from a device that has this version, then add the file:" : "then add the file:"),
       h("input", { type: "file", id: "add-" + scope, accept: ".apk,.apkm,.xapk,.apks", "aria-label": "Add the downloaded file for " + r.name,
         disabled: busy.has(scope), onchange: ev => ev.target.files[0] && doAddFile(scope, r.package, ev.target.files[0]) })),
     msgLine(scope));
