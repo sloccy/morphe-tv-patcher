@@ -482,6 +482,87 @@ func TestSingleVariantReleaseUsesTheDownloadButtonOnThePage(t *testing.T) {
 	}
 }
 
+func TestAWrongGuessMetWithABrowserCheckIsLookedUpInTheList(t *testing.T) {
+	const guess, actual = "/apk/p/app/app-1-release/", "/apk/p/app/app-for-tv-1-release/"
+	for _, c := range []struct {
+		name, listed string
+		want         error
+	}{
+		{"the release has another address", actual, nil},
+		{"the page is real", guess, ErrChallenge},
+		{"the version is not there", "/apk/p/app/app-2-release/", ErrNotFound},
+	} {
+		var asked []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.URL.Path)
+			switch r.URL.Path {
+			case guess:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprint(w, "<title>Just a moment...</title>")
+			case "/uploads/":
+				_, _ = fmt.Fprintf(w, `<a href="%s">1</a>`, c.listed)
+			case actual:
+				_, _ = fmt.Fprint(w, "<title>app 1</title>")
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		rel, _, err := (&Client{F: NewDirect(Profiles[0]), Base: srv.URL, Sleep: noSleep}).FindRelease(context.Background(), "p/app", "1")
+		srv.Close()
+		if !errors.Is(err, c.want) || (c.want == nil && rel != srv.URL+actual) {
+			t.Errorf("%s: %q %v", c.name, rel, err)
+		}
+		if n := strings.Count(strings.Join(asked, " "), guess); n != 1 {
+			t.Errorf("%s: the guess was asked for %d times", c.name, n)
+		}
+	}
+}
+
+// BBC iPlayer 1.0.1, January 2027: APKMirror has the page but no file. It is not a block, which
+// would stop every other app's download too, so the button is not even pressed.
+func TestAPlayStoreButtonIsNotABlock(t *testing.T) {
+	rel := "https://m.test/apk/p/app/app-1-release/"
+	f := &scripted{pages: map[string]string{
+		"https://m.test/": "<title>home</title>",
+		rel:               `<html>com.x<div class="table-row headerFont"><a class="accent_color" href="/v">v</a> 1 BUNDLE universal Android 5.0+</div></html>`,
+		"https://m.test/v": `<html><a class="btn downloadButton" rel="nofollow" href="/wp-content/themes/APKMirror/download.php?id=1&amp;key=a">
+			<svg></svg> Play Store Download</a></html>`,
+	}}
+	c := &Client{F: f, Base: "https://m.test", Sleep: noSleep}
+	_, err := c.Fetch(context.Background(), AppRequest{Package: "com.x", Version: "1", Hint: "p/app", SDK: 31, DestDir: t.TempDir()})
+	if !errors.Is(err, ErrPlayStore) || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrBlocked) {
+		t.Errorf("%v", err)
+	}
+	for _, u := range f.seen {
+		if strings.Contains(u, "download.php") {
+			t.Errorf("the button was pressed: %q", f.seen)
+		}
+	}
+}
+
+// A button can also lead straight to the file, with no page in between.
+func TestAButtonThatLeadsToTheFileItselfIsFollowed(t *testing.T) {
+	const link = "/wp-content/themes/APKMirror/download.php?id=1&amp;key=abc"
+	button := `<a class="btn downloadButton" rel="nofollow" href="` + link + `">Download</a>`
+	rel, file := "https://m.test/apk/p/app/app-1-release/", "https://m.test"+strings.ReplaceAll(link, "&amp;", "&")
+	table := `<div class="table-row headerFont"><a class="accent_color" href="/v">v</a> 1 BUNDLE universal Android 5.0+</div>`
+	for name, pages := range map[string]map[string]string{
+		"a variant's page": {rel: "<html>com.x" + table + "</html>", "https://m.test/v": "<html>" + button + "</html>"},
+		"a single file":    {rel: "<html>com.x" + button + "</html>"},
+	} {
+		pages["https://m.test/"] = "<title>home</title>"
+		f := &scripted{pages: pages}
+		c := &Client{F: f, Base: "https://m.test", Sleep: noSleep}
+		res, err := c.Fetch(context.Background(), AppRequest{Package: "com.x", Version: "1", Hint: "p/app", SDK: 31, DestDir: t.TempDir()})
+		if err != nil || res.Path == "" {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !slices.Contains(f.seen, "FILE "+file) || slices.Contains(f.seen, file) {
+			t.Errorf("%s: the file must be downloaded, not read as a page: %q", name, f.seen)
+		}
+	}
+}
+
 func TestUnusableVariantTableIsNotRescuedByTheButton(t *testing.T) {
 	row := `<div class="table-row headerFont"><a class="accent_color" href="/v">v</a> BUNDLE arm64-v8a Android 7.0+</div>`
 	if _, err := PickVariant(page(t, "<html>"+row+`<a class="downloadButton" href="/x/download/?key=1">d</a></html>`), "1", 31, nil); !errors.Is(err, ErrNotFound) {

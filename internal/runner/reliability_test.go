@@ -459,6 +459,54 @@ func TestWhatIsTriedAgain(t *testing.T) {
 	}
 }
 
+func TestTheOtherAppsFollowAsSoonAsAPKMirrorsPauseIsOver(t *testing.T) {
+	rg := newRig(t)
+	rg.r.Cfg.Interval, rg.r.Retry, rg.r.Settle = 6*time.Hour, 30*time.Minute, 0
+	rg.device(t, "TV", "10.0.0.6", prime)
+	var until atomic.Int64
+	var tries atomic.Int32
+	rg.r.Deps.PausedUntil = func() time.Time { return time.Unix(0, until.Load()) }
+	rg.r.Deps.Fetch = func(context.Context, sources.App, int) (*sources.Fetched, error) {
+		tries.Add(1)
+		until.Store(time.Now().Add(20 * time.Millisecond).UnixNano()) // every run meets another pause
+		return nil, &sources.FetchError{Attempts: []string{"x"}, Blocked: true}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { rg.r.Loop(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	for range 300 {
+		if tries.Load() > maxPauses && time.Until(rg.r.Status().NextAt) > time.Minute {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n, in := tries.Load(), time.Until(rg.r.Status().NextAt); n != maxPauses+1 || in < 29*time.Minute {
+		t.Errorf("%d tries, the next in %s: it follows the pauses, but not for ever", n, in)
+	}
+}
+
+// Waiting does not help, so it is said at the first try and not tried again within the interval.
+func TestAnAppOnlyOnGooglePlayIsReportedAtOnce(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	rg.fetchErrFor = map[string]error{prime: &sources.FetchError{Attempts: []string{"x"}, PlayStore: true}}
+	for range 3 {
+		rg.r.Run(context.Background(), Options{})
+		if rg.r.again {
+			t.Error("it is tried again soon")
+		}
+	}
+	if len(rg.notes) != 1 || !strings.Contains(rg.notes[0], "Add the file") {
+		t.Errorf("one message that says what to do: %q", rg.notes)
+	}
+	rg.fetchErrFor[prime] = &sources.FetchError{Attempts: []string{"paused"}, Blocked: true}
+	rg.r.Run(context.Background(), Options{})
+	if got := rg.fetchState(prime).LastFetchError; got != sources.ErrPlayStore.Error() {
+		t.Errorf("recorded as %q", got)
+	}
+}
+
 func TestWhenTheNextRunIs(t *testing.T) {
 	rg := newRig(t)
 	rg.r.Cfg.Interval, rg.r.Retry, rg.r.Settle = 6*time.Hour, 30*time.Minute, 0

@@ -189,7 +189,7 @@ func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target)
 }
 
 // FindRelease finds the release page for a version under an app page. The URL is guessed
-// first; if that 404s the app's release listing is searched (release URLs often differ from the
+// first; if there is no such page the app's release listing is searched (release URLs often differ from the
 // app's slug, e.g. Prime Video).
 func (c *Client) FindRelease(ctx context.Context, slug, version string) (string, *Page, error) {
 	return c.findRelease(ctx, slug, patches.ParseTarget(version))
@@ -202,12 +202,17 @@ func (c *Client) findRelease(ctx context.Context, slug string, t patches.Target)
 	if err == nil {
 		return guess, p, nil
 	}
-	if !errors.Is(err, ErrNotFound) {
+	// An address that does not exist can be answered with a browser check instead of a 404.
+	if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrChallenge) {
 		return "", nil, err
 	}
+	refused := err
 	releases, err := c.appReleases(ctx, slug, t)
 	if err != nil {
 		return "", nil, err
+	}
+	if errors.Is(refused, ErrChallenge) && slices.Contains(releases, guess) {
+		return "", nil, refused // the page is real, and so is the check on it
 	}
 	if len(releases) == 0 {
 		return "", nil, fmt.Errorf("%w: %s for %s", ErrNotFound, t.Label, slug)
@@ -262,9 +267,23 @@ func downloadButton(p *Page) (string, error) {
 	return "", fmt.Errorf("%w: download button missing", ErrNotFound)
 }
 
+// leadsToPlayStore reports whether the page's only download button is a "Play Store Download".
+func leadsToPlayStore(p *Page) bool {
+	buttons := find(p.Doc, func(n *html.Node) bool { return isA(n) && hasClass(n, "downloadButton") })
+	for _, b := range buttons {
+		if !strings.Contains(text(b), "Play Store") {
+			return false
+		}
+	}
+	return len(buttons) > 0
+}
+
+// isFile reports whether a link leads to the file itself and not to another page.
+func isFile(href string) bool { return strings.Contains(href, "download.php") }
+
 func fileLink(p *Page) (string, error) {
 	for _, a := range find(p.Doc, isA) {
-		if strings.Contains(attr(a, "href"), "download.php") {
+		if isFile(attr(a, "href")) {
 			return attr(a, "href"), nil
 		}
 	}
@@ -339,6 +358,7 @@ func (c *Client) fromRelease(ctx context.Context, req AppRequest, slug string, t
 	if !strings.Contains(rp.Raw, req.Package) {
 		return f, fmt.Errorf("%w: %s is a different app (page never mentions %s)", ErrNotFound, slug, req.Package)
 	}
+	kind := ErrUnavailable
 	rows := Variants(rp)
 	f.available, f.offered = abisOf(rows), describe(rows)
 	slog.Info("apkmirror release page", "url", rel, "offers", f.offered)
@@ -346,7 +366,7 @@ func (c *Client) fromRelease(ctx context.Context, req AppRequest, slug string, t
 	switch {
 	case len(rows) == 0:
 		// a release with a single file has no table: the download button is on this page
-		if btn, err := downloadButton(rp); err != nil || !strings.Contains(btn, "/download/") {
+		if btn, err := downloadButton(rp); err != nil || (!strings.Contains(btn, "/download/") && !isFile(btn)) {
 			return f, fmt.Errorf("%w: no variants and no download button on the release page", ErrNotFound)
 		}
 		cands = []candidate{{}}
@@ -385,6 +405,9 @@ func (c *Client) fromRelease(ctx context.Context, req AppRequest, slug string, t
 		}
 		path, err := c.download(ctx, req, slug, rel, rp, cand.Href)
 		if errors.Is(err, ErrUnavailable) {
+			if errors.Is(err, ErrPlayStore) {
+				kind = ErrPlayStore
+			}
 			why = append(why, what+": "+err.Error())
 			continue
 		}
@@ -410,7 +433,7 @@ func (c *Client) fromRelease(ctx context.Context, req AppRequest, slug string, t
 	if offered == "" {
 		offered = "a single file"
 	}
-	return f, fmt.Errorf("%w: %s (the release offers %s)", ErrUnavailable, strings.Join(why, "; "), offered)
+	return f, fmt.Errorf("%w: %s (the release offers %s)", kind, strings.Join(why, "; "), offered)
 }
 
 // saveDebugPage keeps the release page of a failed search, one per app, for working out why.
@@ -433,19 +456,24 @@ func (c *Client) download(ctx context.Context, req AppRequest, slug, rel string,
 			return "", err
 		}
 	}
+	if leadsToPlayStore(page) {
+		return "", ErrPlayStore
+	}
 	btn, err := downloadButton(page)
 	if err != nil {
 		return "", fmt.Errorf("%w: no download is offered for this variant", ErrUnavailable)
 	}
-	c.pause(ctx, 2*time.Second, 6*time.Second)
-	dlURL := c.base() + btn
-	dp, err := c.F.Page(ctx, dlURL, variant)
-	if err != nil {
-		return "", err
-	}
-	fl, err := fileLink(dp)
-	if err != nil {
-		return "", err
+	fl, from := btn, variant
+	if !isFile(btn) { // most variants have one more page between the button and the file; some have none
+		c.pause(ctx, 2*time.Second, 6*time.Second)
+		from = c.base() + btn
+		dp, err := c.F.Page(ctx, from, variant)
+		if err != nil {
+			return "", err
+		}
+		if fl, err = fileLink(dp); err != nil {
+			return "", err
+		}
 	}
 	c.pause(ctx, 2*time.Second, 4*time.Second)
 	h := fnv.New32a()
@@ -454,7 +482,7 @@ func (c *Client) download(ctx context.Context, req AppRequest, slug, rel string,
 	if have := existing(dest); have != "" {
 		return have, nil // the same release and variant is already cached
 	}
-	if err := c.F.File(ctx, c.base()+fl, dlURL, dest); err != nil {
+	if err := c.F.File(ctx, c.base()+fl, from, dest); err != nil {
 		return "", err
 	}
 	if req.Downloads != nil {

@@ -34,6 +34,9 @@ var (
 	// ErrUnavailable: the release is there but the wanted build cannot be downloaded from it. It
 	// deliberately does not wrap ErrNotFound: this is the right app page, so no other is searched.
 	ErrUnavailable = errors.New("not downloadable from APKMirror")
+	// ErrPlayStore is the kind of ErrUnavailable where the button leads to Google Play: APKMirror
+	// has no file of this version, and waiting does not change that.
+	ErrPlayStore = fmt.Errorf("%w: it has no file, only a link to Google Play", ErrUnavailable)
 	// ErrWrongFile is what AppRequest.Accept reports for a file that is intact but not the one
 	// wanted: the next variant is tried. Any other error from Accept stops the search.
 	ErrWrongFile = errors.New("not the wanted file")
@@ -66,9 +69,11 @@ func classify(url string, status int, raw string) error {
 		head = head[:3000]
 	}
 	switch {
+	case status == http.StatusTooManyRequests: // about us, not about this page, whatever it shows
+		return fmt.Errorf("%w: too many requests: %s (HTTP %d)", ErrBlocked, url, status)
 	case strings.Contains(head, "Just a moment..."):
 		return fmt.Errorf("%w: %s (HTTP %d)", ErrChallenge, url, status)
-	case status == 403 || status == 429 || status == 503:
+	case status == 403 || status == 503:
 		return fmt.Errorf("%w: %s (HTTP %d)", ErrBlocked, url, status)
 	case status == 404:
 		return fmt.Errorf("%w: %s", ErrNotFound, url)
@@ -198,6 +203,9 @@ func (d *Direct) save(req *http.Request, dest string) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 		return fmt.Errorf("%w: download HTTP %d", ErrBlocked, resp.StatusCode)
+	}
+	if resp.Request.URL.Host == "play.google.com" {
+		return ErrPlayStore
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download HTTP %d", resp.StatusCode)

@@ -68,6 +68,16 @@ func TestGateBlockClosesForEveryoneAndGrows(t *testing.T) {
 	}
 }
 
+func TestTooManyRequestsIsNotAboutOnePage(t *testing.T) {
+	const check = "<title>Just a moment...</title>"
+	if err := classify("u", 429, check); !errors.Is(err, ErrBlocked) || errors.Is(err, ErrChallenge) {
+		t.Errorf("429: %v", err)
+	}
+	if err := classify("u", 403, check); !errors.Is(err, ErrChallenge) {
+		t.Errorf("403: %v", err)
+	}
+}
+
 func TestGateChallengeClosesOnlyWhenPersistent(t *testing.T) {
 	g := NewGate(0, time.Minute)
 	turn := func(err error) {

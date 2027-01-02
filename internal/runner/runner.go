@@ -299,12 +299,13 @@ type agenda struct {
 func (r *Runner) Loop(ctx context.Context) {
 	var opts Options
 	next, wait, retrying := agenda{scheduled: time.Now()}, r.Retry, false
+	pauses := 0
 	for {
 		r.Run(ctx, opts)
 		if opts.DeviceID == "" && len(opts.Packages) == 0 { // a run for one TV or a few apps does not stand in for the ones that are due
 			next.extra = time.Time{}
 			if !opts.Extra {
-				next.scheduled, wait = time.Now().Add(r.Cfg.Interval), r.Retry
+				next.scheduled, wait, pauses = time.Now().Add(r.Cfg.Interval), r.Retry, 0
 			}
 		}
 		if retrying {
@@ -314,12 +315,27 @@ func (r *Runner) Loop(ctx context.Context) {
 		// scheduled run. What worked is not done again.
 		if r.again && next.extra.IsZero() {
 			next.extra, next.retry = time.Now().Add(wait), true
+			// APKMirror lets through a few apps at a time: go on with the others once its pause is over
+			if until := r.pausedUntil().Add(r.Settle); until.After(time.Now()) && until.Before(next.extra) && pauses < maxPauses {
+				next.extra, next.retry = until, false
+				pauses++
+			}
 		}
 		var ok bool
 		if opts, retrying, ok = r.await(ctx, &next); !ok {
 			return
 		}
 	}
+}
+
+// maxPauses is how often, between two scheduled runs, the end of a pause starts another.
+const maxPauses = 12
+
+func (r *Runner) pausedUntil() time.Time {
+	if r.Deps.PausedUntil == nil {
+		return time.Time{}
+	}
+	return r.Deps.PausedUntil()
 }
 
 // await waits for the next run and returns what to do in it, and whether it is a retry; ok is false when ctx ended.
@@ -742,8 +758,13 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			return out
 		}
 		fatal := fe != nil && fe.Fatal
-		r.again = r.again || !fatal
-		if fe != nil && fe.Blocked {
+		// being turned away does not change what was found out before
+		playStore := fe != nil && (fe.PlayStore || (fe.Blocked && r.Store.App(fetchKey).LastFetchError == sources.ErrPlayStore.Error()))
+		r.again = r.again || (!fatal && !playStore)
+		switch {
+		case playStore:
+			err = sources.ErrPlayStore
+		case fe != nil && fe.Blocked:
 			err = errors.New(sources.TurnedAway)
 		}
 		alert := r.noteFailure(fetchKey, err, fatal)
@@ -752,6 +773,9 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 			name, newest, n, plural(n), err, filepath.Join(r.Cfg.Input(), pkg))
 		if fe != nil && fe.Blocked {
 			msg = fmt.Sprintf("%s: %s, so there is no %s yet. It tries again by itself; you can also add the file here", name, sources.TurnedAway, newest)
+		}
+		if playStore {
+			msg = fmt.Sprintf("%s %s: %v. Add the file here once; the rest happens by itself", name, newest, err)
 		}
 		get := r.getURL(pkg, newest, ov.APKMirror)
 		for i, c := range gc {
@@ -1002,7 +1026,7 @@ func (r *Runner) noteFailure(key string, err error, fatal bool) bool {
 		if fatal {
 			alert = !a.FatalAlerted && !mark.fatal
 		} else {
-			alert = a.LastFetchAlert == 0 && !saying && a.FetchFailures >= r.Cfg.FailuresBeforeAlert
+			alert = a.LastFetchAlert == 0 && !saying && (a.FetchFailures >= r.Cfg.FailuresBeforeAlert || errors.Is(err, sources.ErrPlayStore))
 		}
 	})
 	if alert {

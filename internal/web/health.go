@@ -76,7 +76,7 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		return patches.PrettyName(pkg)
 	}
 
-	serious := false // has failed often enough to call it failed
+	serious := 0 // how many of those failing need a person: failed often enough, or waiting cannot help
 	failing, pending := 0, 0
 	keys := make([]string, 0, len(a.Troubles))
 	for pkg := range a.Troubles {
@@ -89,7 +89,9 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 			pending++
 		} else {
 			failing++
-			serious = serious || t.Count >= seriousAfter
+			if t.Count >= seriousAfter {
+				serious++
+			}
 		}
 		h.Reasons = append(h.Reasons, about(name(pkg), t.Message))
 	}
@@ -101,13 +103,20 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 		return s.Store.App(store.FetchKey(pkg, abi.Key(row.Info.ABIs)))
 	}
 	for _, e := range row.Effective {
-		if st := fetch(e.Package); st.FetchFailures > 0 {
-			failing++
-			serious = serious || st.LastFetchAlert != 0 || st.FetchFailures >= seriousAfter
-			if st.LastFetchError == sources.TurnedAway {
-				blocked = append(blocked, name(e.Package))
-				continue
-			}
+		st := fetch(e.Package)
+		if st.FetchFailures == 0 {
+			continue
+		}
+		failing++
+		if st.LastFetchAlert != 0 || st.FetchFailures >= seriousAfter {
+			serious++
+		}
+		switch st.LastFetchError {
+		case sources.TurnedAway:
+			blocked = append(blocked, name(e.Package))
+		case sources.ErrPlayStore.Error():
+			h.Reasons = append(h.Reasons, name(e.Package)+": "+st.LastFetchError+". Add the file once, under Last run.")
+		default:
 			h.Reasons = append(h.Reasons, name(e.Package)+": the server cannot get the file: "+st.LastFetchError)
 		}
 	}
@@ -120,7 +129,9 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 	for _, res := range row.Last {
 		if !res.OK && (res.Package == "" || fetch(res.Package).FetchFailures == 0) {
 			failing++
-			serious = serious || !res.Retrying // the same rule as for the message
+			if !res.Retrying { // the same rule as for the message
+				serious++
+			}
 			h.Reasons = append(h.Reasons, res.Message)
 		}
 	}
@@ -161,8 +172,8 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 	switch {
 	case a.SilentAlerted || (known && gone >= offline):
 		return set("offline", "bad", "Offline: no check-in for "+span(gone))
-	case serious:
-		return set("failed", "bad", plural(failing, "problem")+" to look at")
+	case serious > 0:
+		return set("failed", "bad", plural(serious, "problem")+" to look at")
 	case pending > 0:
 		return set("waiting", "warn", plural(pending, "thing")+" to confirm on the TV")
 	case a.LastSeen == "":

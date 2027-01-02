@@ -24,5 +24,7 @@ var Hints = map[string]string{
 	"tv.twitch.android.app":                        "twitch-interactive-inc/twitch-android-tv",
 	"com.univision.prendetv":                       "univision-communications-inc/vix-cine-y-tv-en-espanol-android-tv",
 	"com.wbd.hbomax":                               "warnermedia-direct-llc/hbo-max-stream-movies-tv-android-tv",
+	"com.discovery.dplay":                          "discovery-digital/discovery-stream-tv-shows-3",
+	"it.mediaset.infinitytv":                       "rti-spa/infinity-android-tv",
 	"com.formulaone.production":                    "formula-one-digital-media-limited/f1-tv-android-tv",
 }

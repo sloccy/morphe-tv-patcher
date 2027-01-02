@@ -164,10 +164,29 @@ refusal; a remembered way into Settings that meant another one after an update; 
 reported as one; a patch for "13.2.2" shown as not fitting "13.2.2 build 27250". Those the server or plain Java decides have tests. The D-pad on narrow screens, the switch turned
 off just before a restart and the wordless conflict were not seen on a device.
 
+### Every supported app, hands off
+
+All 23 apps were chosen on a server that had six of them downloaded from earlier tries, for a paired Android 14 emulator, and nothing was touched until 17 were installed, 22 minutes
+later. 15 of the 17 open. F1 TV crashes in the emulator at the same address patched and original; Netflix is below. Not obtained: BBC iPlayer (no file on APKMirror), and
+Paramount+, Tubi, discovery+ and both Mediaset Infinity apps (APKMirror wants a browser check, in the end on their release lists too).
+
+What this found, all fixed and with tests:
+
+- A "Play Store Download" button was pressed as if it led to a file. The result was called a block, and paused every other app for five minutes each time. It is now recognised
+  and not pressed; the page and one message say at once to add the file, and a later pause does not change that into "tries again by itself".
+- HTTP 429 with a browser check was taken to be about one page, and up to six more requests followed. The first one now starts the pause.
+- After a pause the rest waited for the half-hour retry. The server now goes on a minute after the pause ends, at most 12 times between two scheduled runs.
+- A guessed release address that does not exist can be met with a browser check instead of a 404. The app's release list is then asked. Not seen to help yet: the lists of the
+  apps it was for were refused too.
+- "13 problems to look at" when one of them needed a person: only those are counted now.
+
+Not fetched from a page that asks for a browser check: nothing tries to get past one.
+
 ### Outstanding
 
-- **Patched Netflix does not open on the Android 14 emulator; the original does.** It stops as the patch loads its injection library (Frida), inside the emulator's ARM translation.
+- **The Clone Netflix patch needs the original Netflix on the TV.** In the emulator the clone crashed each time the original was missing and opened when it was back (README).
+- **Netflix with the ad patches does not open on the Android 14 emulator; without them it does, and so does the original.** It stops as the patch loads its injection library (Frida), inside the emulator's ARM translation.
   Whether it opens on a real TV was not checked here. Patched Prime Video does open on 14.
 - **No real TV was used**, so makers' own changes to Android (Shield, onn) are not covered by this round; nor is a day in standby.
-- Downloading the other 21 apps: APKMirror asked this machine for a browser check on some of them. FlareSolverr was not started; its client is tested against a pretend one.
+- Five apps were not downloaded (above). FlareSolverr was not started; its client is tested against a pretend one.
 - The real Telegram service was not used. The arm64 image was not built here (CI does).

@@ -38,7 +38,7 @@ volumes:
 Open `http://<host>:8093`, then install the TV app on each TV (next section); the TV appears as a device. Tick apps and
 press **Save**. That is all: about a minute after the last change the server builds what is needed, each TV takes it at its next check,
 and from then on new versions are found (every 6 hours by default), patched and installed without you. A run
-that could not get something (APKMirror turned it away, GitHub was down) is tried again after half an hour. **Run now** only skips the wait.
+that could not get something (APKMirror turned it away, GitHub was down) is tried again after half an hour, or as soon as the pause is over that APKMirror asked for. **Run now** only skips the wait.
 
 **No login.** Like your other LAN tools, the page is meant for the LAN/Tailscale only: anyone who can
 reach it can approve TVs and trigger installs. Do not expose it publicly. (For TVs elsewhere, see
@@ -274,7 +274,7 @@ What the public port does and does not do:
 Apps first installed by Morphe Manager are signed with Manager's key, so Android refuses to update
 them; the TV app removes the app and installs the patched one (you log in again). The same goes for a
 downgrade, which Android refuses without an uninstall. Set `allow_uninstall` to `false` for an app in
-`settings.json` to opt out. Stock Netflix is never uninstalled; the patched copy installs beside it as a clone.
+`settings.json` to opt out. Stock Netflix is never uninstalled; the patched copy installs beside it as a clone. Keep the stock one: in our tests the clone did not open without it.
 
 ## Several TVs and app sets
 
@@ -362,7 +362,7 @@ turns out to be a different version or CPU is remembered so it is not downloaded
 variant is tried (at most 3 downloads per app per run). When nothing fits, the message lists what the
 release offered and the page is kept in `/data/work/debug/<package>.html`.
 
-**When a download fails.** APKMirror puts a browser check on some apps' pages, and a few apps are not
+**When a download fails.** Some versions are not on APKMirror at all, only a link to Google Play (BBC iPlayer 1.0.1, for example): the page says so at once, and the file has to be added by hand. APKMirror puts a browser check on some apps' pages, and a few apps are not
 there at all; neither can be solved from the server. Under **Last run** on the web page, a failed app
 has a link to the APKMirror page: download it in your own browser and add the file with the picker
 beside the link. It is checked on arrival (package, version, TV build, signature), put in the drop

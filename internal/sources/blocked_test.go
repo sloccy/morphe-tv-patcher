@@ -21,6 +21,7 @@ func TestBlockedMeansNothingElseIsWrong(t *testing.T) {
 	}{
 		{"turned away", apkmirror.ErrChallenge, apkmirror.ErrBlocked, true},
 		{"the sidecar is down", apkmirror.ErrChallenge, down, false},
+		{"only on Google Play", apkmirror.ErrPlayStore, apkmirror.ErrBlocked, false},
 		{"not there", errors.New("no such app"), apkmirror.ErrBlocked, false},
 	} {
 		st, err := store.Open(t.TempDir())
@@ -35,7 +36,8 @@ func TestBlockedMeansNothingElseIsWrong(t *testing.T) {
 				return apkmirror.Result{}, "", c.direct
 			}}
 		_, err = Fetch(context.Background(), e, App{Package: "a.b", Version: "1"}, 34)
-		if fe, ok := errors.AsType[*FetchError](err); !ok || fe.Blocked != c.blocked {
+		fe, ok := errors.AsType[*FetchError](err)
+		if !ok || fe.Blocked != c.blocked || fe.PlayStore != errors.Is(c.direct, apkmirror.ErrPlayStore) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
