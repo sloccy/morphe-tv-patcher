@@ -88,7 +88,7 @@ using: with **usage access** granted (Settings on the TV, if it has that screen)
 everything else updates at once; without it, updates wait while anything is playing. The page's **Run now**
 and **Check now** on the TV install regardless. **Run now** on the page tells the server
 to build the apps; when a TV's whole set is ready it is published to it, and the TV installs it at its next
-check: within the interval (an hour by default), when the TV is turned on (while the accessibility service is
+check: about once per interval (an hour by default; Android may let a sleeping TV be up to three quarters of that late), when the TV is turned on (while the accessibility service is
 on), or at once when you press **Check now** in the app. Nothing is kept open between checks, so the app uses
 nothing in the background in the meantime. The page shows when each TV last checked in and what it said.
 
@@ -116,7 +116,7 @@ problem has cleared and come back, when:
 - a TV has not checked in for `AGENT_ALERT_AFTER` (default **7 days**). Its return is silent. Time during which the server itself was off does not count;
 - a TV reports the same failure (no space, a refused install, a download that keeps failing, TV Patcher crashing) at three checks or more over at least six hours;
 - something has waited three days for a button press on the TV, or an update has not been installed for `AGENT_STALE_AFTER`. That wait starts again after a TV has been away for a day;
-- an app cannot be downloaded in three runs in a row, or a file has the wrong signature (at once);
+- an app cannot be downloaded in three runs in a row, its version is only on Google Play (at once), or a file has the wrong signature (at once);
 - a patch does not apply (at once), the signing key is missing, the disk is almost full, or a run crashed.
 
 A message that Telegram does not take is kept in `state/outbox.json` and tried again for up to a week, also after a restart; the page says when
@@ -409,7 +409,8 @@ cryptographically and files are refused; `ALLOW_UNVERIFIED_SIGNATURES=true` acce
 (certificates are still compared), for runs outside the image.
 
 Temporary download failures alert on Telegram only after 3 cycles in a row (then once, until it has worked again); a
-wrong signature or a phone build alerts at once, even if the download problem was reported already. A patch that does not
+wrong signature or a phone build alerts at once, even if the download problem was reported already, and so does a version
+that APKMirror only links to on Google Play, since waiting does not help. A patch that does not
 apply alerts once, until that build has worked again; a patcher that crashed or ran out of memory gets 3 cycles first;
 and an app its patch repository stops supporting is reported once after 3 cycles.
 
