@@ -16,6 +16,8 @@ public final class AlarmReceiver extends BroadcastReceiver {
         Prefs prefs = new Prefs(c);
         if (!prefs.paired()) return;
         Scheduler.armAlarm(c, prefs);
+        // Cancelling its job would take the protection from being frozen or killed away from a check that is at work.
+        if (CheckJob.atWork() || Checker.running()) return;
         ((JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE)).cancel(Scheduler.RETRY); // this is that check
         Scheduler.now(c, Scheduler.NOW, 0);
     }
