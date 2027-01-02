@@ -92,7 +92,7 @@ final class Accesses {
         Uri me = Uri.parse("package:" + pkg);
         List<Access> l = new ArrayList<>();
         l.add(new Access("puppet", "Operate the TV for you", "lets TV Patcher press the install confirmations for its own updates and switch on its own settings",
-                x -> Puppet.connected || puppetEnabled(x), "Accessibility", false)
+                x -> Puppet.connected || puppetEnabled(x), "Accessibility(Settings)?(Activity|Fragment)?$", false) // not the captions, colours or shortcuts
                 .intent(new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra("android.intent.extra.COMPONENT_NAME", SERVICE))
                 .intent(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 .path("Settings → Device Preferences → Accessibility → TV Patcher"));
@@ -133,10 +133,20 @@ final class Accesses {
     /** What keeping the apps up to date without anybody's help takes. */
     static final String[] ESSENTIAL = {"puppet", "install", "overlay", "usage", "battery"};
 
+    /**
+     * A person chose to go on without the accessibility service, as they must where Android blocks it for an app that came from a
+     * browser. Nobody is asked for it again, nor for what only serves it: the app works without, a person answers Android instead.
+     */
+    static boolean refused(Context c) {
+        return !Puppet.connected && new Prefs(c).getInt("puppet_refused", 0) == 1;
+    }
+
     /** The essential accesses that are still off. */
     static List<String> missing(Context c) {
         List<String> l = new ArrayList<>();
+        boolean refused = refused(c);
         for (String k : ESSENTIAL) {
+            if (refused && !k.equals("install") && !k.equals("usage")) continue;
             Access a = byKey(c, k);
             if (a != null && !a.granted.test(c)) l.add(k);
         }
@@ -145,13 +155,18 @@ final class Accesses {
 
     /** Notes which of them are on, to tell later whether a restart lost one. */
     static void remember(Context c, Prefs prefs) {
-        List<String> off = missing(c);
         StringBuilder on = new StringBuilder();
         for (String k : ESSENTIAL) {
-            if (!off.contains(k) && !k.equals("puppet")) on.append(k).append(' ');
+            Access a = byKey(c, k);
+            if (a != null && !k.equals("puppet") && a.granted.test(c)) on.append(k).append(' ');
         }
         prefs.put("access_on", on.toString().trim());
         prefs.putInt("access_boot", boots(c));
+    }
+
+    /** Somebody was in Settings and may have switched one off: noted at once, or a restart would pass for the reason. */
+    static void noteChange(Context c, Prefs prefs) {
+        if (prefs.getInt("access_boot", 0) == boots(c)) remember(c, prefs); // else what the restart lost is still to be repaired
     }
 
     /**

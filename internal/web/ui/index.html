@@ -704,8 +704,7 @@ function patchList(app, srcId) {
   const srcs = srcId ? app.sources.filter(s => s.id === srcId) : app.sources;
   const own = mergeByName(srcs.map(s => s.patches));
   // a patch for other versions than the one that is built: Morphe leaves it out, ticked or not
-  const fits = (s, p) => !(p.versions || []).length || p.versions.includes(s.target);
-  const unfit = new Set(own.map(p => p.name).filter(n => !srcs.some(s => (s.patches || []).some(p => p.name === n && fits(s, p)))));
+  const unfit = new Set(own.map(p => p.name).filter(n => !srcs.some(s => (s.patches || []).some(p => p.name === n && !p.unfit))));
   const univ = mergeByName(srcId ? [(server.universal || {})[srcId]] : Object.values(server.universal || {}));
   const names = new Set(own.map(p => p.name));
   return { own, unfit, all: own.concat(univ.filter(p => !names.has(p.name))) };

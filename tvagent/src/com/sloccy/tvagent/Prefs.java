@@ -21,6 +21,9 @@ final class Prefs {
     void putInt(String k, int v) { sp.edit().putInt(k, v).apply(); }
     long getLong(String k, long d) { return sp.getLong(k, d); }
     void putLong(String k, long v) { sp.edit().putLong(k, v).apply(); }
+    /** Written before this returns, for what must outlive the process being killed in the next moment. */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    void putNow(String k, String v) { sp.edit().putString(k, v).commit(); }
     void remove(String k) { sp.edit().remove(k).apply(); }
 
     // ---- who we are and who we talk to ----

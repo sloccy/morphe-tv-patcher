@@ -62,7 +62,7 @@ func ParsePatchInfo(out []byte) (perPkg map[string][]Patch, universal []Patch) {
 		switch {
 		case strings.HasPrefix(line, "Name: "):
 			flush()
-			cur, pkgs, vers = &Patch{Name: strings.TrimSpace(strings.TrimPrefix(line, "Name: "))}, make([]string, 0, 1), nil
+			cur, pkgs, vers = &Patch{Name: strings.TrimSpace(strings.TrimPrefix(line, "Name: "))}, make([]string, 0, 1), make([][]string, 0, 1)
 		case cur == nil:
 		case strings.HasPrefix(line, "Description: "):
 			cur.Description = strings.TrimSpace(strings.TrimPrefix(line, "Description: "))

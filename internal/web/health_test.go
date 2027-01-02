@@ -178,3 +178,15 @@ func TestSavingStartsTheWork(t *testing.T) {
 		t.Error("a refused change must not start a run")
 	}
 }
+
+func TestAboutSaysTheNameOnce(t *testing.T) {
+	for msg, want := range map[string]string{
+		"Netflix: install failed":            "Netflix: install failed",
+		"Netflix is waiting for an answer":   "Netflix is waiting for an answer",
+		"waiting until you are not watching": "Netflix: waiting until you are not watching",
+	} {
+		if got := about("Netflix", msg); got != want {
+			t.Errorf("about(%q) = %q, want %q", msg, got, want)
+		}
+	}
+}

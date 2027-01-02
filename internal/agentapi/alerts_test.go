@@ -301,14 +301,18 @@ func TestTheInstallRecordFollowsWhatIsOnTheTV(t *testing.T) {
 
 func TestKindsOfFailure(t *testing.T) {
 	for msg, want := range map[string]string{
-		"X: not enough free space: 12 MB":                  "space",
-		"X: install failed (FAILURE_STORAGE) no room":      "space",
-		"X: the downloaded file is not the one the server": "wrong-file",
-		"X: install failed (FAILURE_INVALID): bad":         "install:FAILURE_INVALID",
-		"X: download failed: HTTP 502":                     "download",
-		"X: java.net.SocketTimeoutException":               "download",
-		"X: uninstalling is switched off for this app":     "needs-uninstall",
-		"something nobody thought of":                      "other",
+		"X: not enough free space: 12 MB":                                                    "space",
+		"X: install failed (FAILURE_STORAGE) no room":                                        "space",
+		"X: the downloaded file is not the one the server":                                   "wrong-file",
+		"X: install failed (FAILURE_INVALID): bad":                                           "install:FAILURE_INVALID",
+		"X: download failed: HTTP 502":                                                       "download",
+		"X: java.net.SocketTimeoutException":                                                 "download",
+		"X: uninstalling is switched off for this app":                                       "needs-uninstall",
+		"something nobody thought of":                                                        "other",
+		"X: install failed. This build is not made for this TV's processor.":                 "install:CPU",
+		"X: install failed. This app needs a newer Android than this TV has.":                "install:ANDROID",
+		"X: install failed. Another app on the TV is in its way: INSTALL_FAILED_CONFLICTING": "install:CONFLICT",
+		"X: install failed. There is not enough free space on the TV.":                       "space",
 	} {
 		if got := kindOf(msg); got != want {
 			t.Errorf("%q is %q, want %q", msg, got, want)

@@ -62,13 +62,17 @@ The app needs **Android 11 or newer**, which includes the NVIDIA Shield (see [On
 1. On the TV open its web browser and go to `tv.sloccy.com/d` (or `http://<server>:8093/d`, which needs
    nothing else running). Download and install **TV Patcher**; Android asks once to allow installs from
    the browser.
-2. Open **TV Patcher** on the TV. The wizard has three short steps: allow it to install apps (and, if the
-   TV has the screen, usage access), pick the server (found by itself), and name the TV.
+2. Open **TV Patcher** on the TV. The wizard has three short steps. *One switch*: the first button opens Android's
+   Accessibility settings, where you switch **TV Patcher** on (on Android 11 it opens Settings, and the way there is shown);
+   it then switches on everything else it needs by itself, in under a minute, and comes back. *The server*: found by itself, one press.
+   *The name*: press **Start pairing**. If the TV refuses the switch, the wizard says so and asks for two others instead
+   (see [Restricted settings](#what-was-learned-on-a-real-tv-onn-4k-pro-android-14)).
 3. That is all: a TV on your network **pairs itself**. It becomes the device already at its address, else
    the one with its name, else a new one. Then tick its apps and press **Save**. Under **Pairing** on
    the page you can switch this off, and a TV then shows a 6-digit code to type under **Waiting TVs**
    (**Dismiss** forgets a request). While pairing is automatic, any device on your network can pair and is
    handed the Telegram bot token; the page has no login either, so keep the network trusted.
+   For an hour after that the TV looks for its apps every minute or two, so they come while you are still ticking them.
 
 An existing device keeps its apps: the TV app is matched to it by address or name, and
 the first update of each app needs one confirmation from Android (it only updates silently what the
@@ -127,8 +131,8 @@ app in the list to install it again from the server's copy (to try the flow, or 
 **Operating the TV (optional, the deep access).** Android only lets an app press buttons in other screens
 through an **Accessibility Service**, and there is no way to switch one on without a person: in the TV app,
 Settings → All permissions and access → **Operate the TV for you** opens Android's Accessibility screen
-(on Android 13+ a sideloaded app is blocked from this until it is allowed: the row says so, and **Lift the restriction**
-reinstalls TV Patcher as if from a store; or Settings → Apps → TV Patcher → menu → *Allow restricted settings*). Once on, it:
+(the first step of the wizard is the same switch; some TVs refuse it to an app installed from a browser, see *Restricted settings* below).
+Once on, it:
 
 - presses the system installer's confirmation for an install or uninstall **TV Patcher itself just started**
   (so nothing to confirm, including the first update of apps installed the old way, which Android only
@@ -154,10 +158,14 @@ Worth knowing before trusting any phone-oriented assumption on a Google TV:
   optimization"** under Settings → Apps → Special app access (a list of every app; OK on a row toggles *Optimizing energy
   use* ↔ *Not optimized*), and the unused-app setting is Settings → Apps → **Unused apps**. The app finds these by clicking
   through the menus (the lists only move with the D-pad), using this TV's own names.
-- **Restricted settings.** Android 13+ blocks a sideloaded app from being an accessibility service (the switch silently turns
-  itself off) until it is allowed. An app cannot read or change that state itself. Once, with ADB:
-  `adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow`; or by hand: Settings → Apps → TV Patcher →
-  menu → *Allow restricted settings* (only offered after one blocked attempt).
+- **Restricted settings.** Android can block an app installed from a browser from being an accessibility service: the switch silently
+  turns itself off. Google's Android TV 14 does; its Android TV 13 did not when tried, and 11 and 12 do not have the block. An app cannot
+  read or change that state, a phone's *Allow restricted settings* menu is not on the TV's app page, and reinstalling does not lift it. Only ADB does, once:
+  `adb shell appops set com.sloccy.tvagent ACCESS_RESTRICTED_SETTINGS allow`, then press the switch again.
+  **TV Patcher works without it:** the wizard then asks for **Install apps** and **Usage access**. Android asks you once for each new
+  app, when TV Patcher is open, and updates still come by themselves on Android 12 and newer.
+- **A restart right after setup** can make Android forget the switches, as it writes them to disk late. TV Patcher remembers which were on
+  and switches them on again. One you switch off yourself stays off; its home screen then has a button for it.
 - **Idle cost.** Between checks nothing runs: no foreground service, no notification, no open connection. A check is a
   scheduled job (hourly) with an inexact alarm as backup, and one more when the TV turns on. The accessibility
   service listens only for which app comes to the front (no content changes, no view contents); it listens closely only while an
@@ -210,8 +218,8 @@ a device. To see what it does on a particular TV, use **Test waking** in the app
 
 Shields run Android 11 (SHIELD Experience 9.x is NVIDIA's own version number). Updates with no screen are new in Android 12,
 so on an 11 TV **every install and update shows Android's confirmation**. Switch on **Operate the TV for you** and
-**Display over other apps** and TV Patcher presses it, while the TV is on and nobody is watching. The first one is pressed
-in front of you: open TV Patcher and press **Check now**, which is also how it learns that pressing works. The one-time
+**Display over other apps** (the wizard's one switch does both) and TV Patcher presses it, while the TV is on and nobody is watching;
+on a TV that sleeps, the update waits until it is turned on. The one-time
 "adopt" reinstall is skipped there, since it buys nothing.
 
 This is decided by the Android version alone. A TV on 12 or newer takes the silent path.
@@ -296,6 +304,7 @@ except those that get the app from a set with its own patches. Only your differe
 repository's defaults are saved, so as the repository changes:
 
 - a new patch that is on by default is switched on by itself; a new optional one stays off (the editor marks both **new**);
+- a patch made for other versions than the one being built is not used; the editor lists those apart, folded in;
 - a patch that disappears is hidden and no longer passed to Morphe;
 - a patch the repository turns into a default, or demotes to optional, follows it unless your saved choice says otherwise, and is marked in the editor;
 - an app whose patches you never touched follows the repository exactly;

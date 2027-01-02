@@ -116,6 +116,10 @@ final class SettingsMap {
                 if (resolves(c, home)) out.add(new Attempt("Settings (follow the path shown)", home));
             }
         }
+        if (a.key.equals("puppet") && !forPuppet) { // Android 11's own Accessibility screen closes at once when it is opened from outside
+            Intent home = new Intent(Settings.ACTION_SETTINGS);
+            if (resolves(c, home)) out.add(new Attempt("Settings (follow the path shown)", home));
+        }
         // the app's own info page comes last, and only for a person: the special accesses are not on it, so there is
         // nothing there for the puppeteer to switch
         if (!forPuppet && !a.key.equals("appinfo")) {
@@ -141,7 +145,8 @@ final class SettingsMap {
         return b.toString();
     }
 
+    /** Opens it afresh: without "clear", Android shows the page Settings was left on, wherever that was. */
     static Intent newTask(Intent i) {
-        return new Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return new Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
     }
 }

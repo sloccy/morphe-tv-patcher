@@ -1,6 +1,7 @@
 package patches
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -37,5 +38,23 @@ func TestVersionsListedPerCPU(t *testing.T) {
 	a, _ = FromCLI("t", only, only, nil).App("p")
 	if got := a.TargetFor([]string{"arm64-v8a", "armeabi-v7a"}); got != "6.23.23+v15.5.0.70-armv7a" {
 		t.Errorf("a 32-bit-only version is still the target on a 64-bit TV: got %s", got)
+	}
+}
+
+func TestAPatchForTheBareVersionFitsItsBuild(t *testing.T) {
+	ps := []Patch{
+		{Name: "bare", Versions: []string{"13.2.2"}},
+		{Name: "same build", Versions: []string{"13.0.1 build 25028", "13.2.2 build 27250"}},
+		{Name: "any"},
+		{Name: "another build", Versions: []string{"13.2.2 build 1"}},
+		{Name: "another version", Versions: []string{"13.0.1"}},
+	}
+	for _, p := range judged(ps, "13.2.2 build 27250") {
+		if want := strings.HasPrefix(p.Name, "another"); p.Unfit != want {
+			t.Errorf("%s: unfit = %v, want %v", p.Name, p.Unfit, want)
+		}
+	}
+	if judged(ps, "13.2.2")[3].Unfit {
+		t.Error("a target without a build number refuses a patch for one build of it")
 	}
 }

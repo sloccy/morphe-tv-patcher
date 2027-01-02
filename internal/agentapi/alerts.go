@@ -64,6 +64,14 @@ func kindOf(msg string) string {
 		if s := installStatus.FindStringSubmatch(msg); s != nil {
 			return "install:" + s[1]
 		}
+		switch {
+		case has("for this tv's processor"):
+			return "install:CPU"
+		case has("needs a newer android"):
+			return "install:ANDROID"
+		case has("is in its way"):
+			return "install:CONFLICT"
+		}
 		return "install"
 	case has("download", "java.net.", "failed to connect", "timeout", "timed out", "econn", "unable to resolve"):
 		return "download"

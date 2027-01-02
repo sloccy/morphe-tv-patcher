@@ -102,7 +102,11 @@ func TestTheAppsDownloadGoesOnWhereItWasCutOff(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		case code == http.StatusServiceUnavailable:
 			w.Header().Set("Retry-After", "300")
+			w.Header().Set("X-Tv-Patcher-Building", "1")
 			fail(w, code, "the server is building this app again")
+		case code == 1503: // a proxy in front of the server
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case code != 0:
 			w.WriteHeader(code)
 		case cut:
@@ -177,6 +181,9 @@ public class Main { public static void main(String[] a) throws Exception {
 	}
 	if got := get(sha, 4, 0, 503); got != "failed 0 Later the server is building this app again" || len(ranges) != 1 {
 		t.Fatalf("a file that is not ready: %s %q", got, ranges)
+	}
+	if got := get(sha, 2, 0, 1503); !strings.Contains(got, "HTTP 503") || strings.Contains(got, "Later") || len(ranges) != 2 {
+		t.Fatalf("a proxy's 503 is a failure to try again, not the server building: %s %q", got, ranges)
 	}
 	if got := get(sha, 4, 0, 404); !strings.Contains(got, "Refused download refused: HTTP 404") || len(ranges) != 1 {
 		t.Fatalf("404: %s %q", got, ranges)

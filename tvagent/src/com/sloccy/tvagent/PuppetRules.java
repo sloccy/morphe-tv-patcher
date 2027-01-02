@@ -171,6 +171,33 @@ final class PuppetRules {
     }
 
     /**
+     * Whether an uninstall is what gets past a refused update: the installed copy has another signing key or is newer. An uninstall
+     * costs the person their login, so every other refusal (wrong CPU, Android too old, no room, a broken file, another app in the
+     * way) leaves the installed copy alone. Android's words decide; its bare "conflict" only when it gives none.
+     */
+    static boolean needsUninstall(boolean conflict, String message) {
+        String m = message == null ? "" : message.toUpperCase(java.util.Locale.ROOT);
+        if (m.trim().isEmpty()) return conflict;
+        return m.contains("FAILED_UPDATE_INCOMPATIBLE") || m.contains("VERSION_DOWNGRADE") || m.contains("SIGNATURES DO NOT MATCH")
+                || m.contains("SIGNATURES_DO_NOT_MATCH");
+    }
+
+    /** Whether Android says a person turned the install down; it also stops installs for reasons of its own. */
+    static boolean saidNo(String message) {
+        return message != null && message.toUpperCase(java.util.Locale.ROOT).contains("USER REJECTED");
+    }
+
+    /** What a failed install means, in plain words, or other when Android's message is not one of the common ones. */
+    static String installFailure(boolean storage, String message, String other) {
+        String m = message == null ? "" : message.toUpperCase(java.util.Locale.ROOT);
+        if (storage || m.contains("INSUFFICIENT_STORAGE")) return "There is not enough free space on the TV.";
+        if (m.contains("NO_MATCHING_ABIS") || m.contains("CPU_ABI_INCOMPATIBLE")) return "This build is not made for this TV's processor.";
+        if (m.contains("OLDER_SDK")) return "This app needs a newer Android than this TV has.";
+        if (m.contains("CONFLICTING_PROVIDER") || m.contains("DUPLICATE_PERMISSION")) return "Another app on the TV is in its way: " + message;
+        return other;
+    }
+
+    /**
      * Whether this Android can update an app with no screen at all, for the app that installed it. New in Android 12 (API 31);
      * before that every install is confirmed, by a person or the puppeteer.
      */

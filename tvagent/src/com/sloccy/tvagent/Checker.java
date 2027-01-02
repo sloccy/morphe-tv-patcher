@@ -139,7 +139,10 @@ final class Checker {
         k.forceOnly = force;
         Puppet.sink = k.log; // what the accessibility service sees and presses lands in this check's log
         try {
-            return k.check(why);
+            new Prefs(c).remove("put_off");
+            boolean ok = k.check(why);
+            if (launcher != null) Scheduler.putOff(c, new Prefs(c)); // a scheduled check does this itself, at its very end
+            return ok;
         } finally {
             Waker.finish(k.ctx, k.log, k.installed.size()); // only does something if the check died while the device was awake
             Puppet.sink = null;
@@ -215,7 +218,10 @@ final class Checker {
                     String pkg = e.optString("package");
                     log.line("    " + ex.getMessage() + ": asking again in " + ex.seconds + " s");
                     item(pkg, e.optString("name", pkg), "deferred", ex.getMessage() + "; it comes by itself");
-                    Scheduler.now(ctx, Scheduler.RETRY, ex.seconds * 1000L);
+                    // scheduled once this check is over: it may be running as that very job, which scheduling it again would stop
+                    int soonest = prefs.getInt("put_off", 0);
+                    prefs.putInt("put_off", (int) (soonest == 0 ? ex.seconds : Math.min(soonest, ex.seconds)));
+                    if (forceOnly && pkg.equals(only)) prefs.putInt("again_" + pkg, 1); // the person's wish outlives this check
                 } catch (Exception ex) {
                     String pkg = e.optString("package");
                     log.error("checking " + pkg, ex);
@@ -565,7 +571,7 @@ final class Checker {
                 + (have.error.isEmpty() ? have.contentId : "identity unreadable: " + have.error)));
         // Android's name for the installed version, in the server's words when it is the wanted one
         final String haveShown = have == null ? "" : Versions.shown(have.versionName, have.versionCode, wantName, wantCode, version);
-        boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0) || (forceOnly && pkg.equals(only));
+        boolean forcedAgain = forceSeq > prefs.getInt("force_" + pkg, 0) || (forceOnly && pkg.equals(only)) || prefs.getInt("again_" + pkg, 0) == 1;
         boolean adopt = false;
         if (have != null && have.error.isEmpty() && have.contentId.equals(want) && !forcedAgain) {
             if (shouldAdopt(ip, pkg)) {
@@ -611,6 +617,7 @@ final class Checker {
         }
 
         File apk = fetch(url, sha, size, name);
+        prefs.remove("again_" + pkg);
         // what Android would refuse is known before asking it
         PackageInfo arc = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
         if (arc == null || !ip.equals(arc.packageName)) {
@@ -647,14 +654,21 @@ final class Checker {
                 item(pkg, name, "deferred", "waiting until you are not watching", haveShown, version);
                 return;
             }
-            if (r.needsUser) {
-                String why = name + " is waiting for Android's confirmation. TV Patcher finishes it by itself when it is opened or the TV is turned on"
-                        + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to finish in the background)") + ".";
+            if (r.cancelled()) {
+                String why = name + " was not installed: Cancel was pressed when Android asked. TV Patcher asks again when it is opened. "
+                        + "If it should not be on this TV, untick it on the server's page.";
                 item(pkg, name, "pending", why, haveShown, version);
                 addPending(pkg, ip, name, "confirm", why);
                 return;
             }
-            if (r.needsUninstall()) {
+            if (r.needsUser) {
+                String why = name + " is waiting for Android's confirmation. TV Patcher finishes it by itself when it is opened or the TV is turned on"
+                        + helpful(" (switch on “Operate the TV for you” to finish in the background)") + ".";
+                item(pkg, name, "pending", why, haveShown, version);
+                addPending(pkg, ip, name, "confirm", why);
+                return;
+            }
+            if (have != null && r.needsUninstall()) {
                 blocked = true;
                 blockedWhy = r.message;
             }
@@ -669,7 +683,7 @@ final class Checker {
             }
             if (confirmLauncher() == null) {
                 String why = name + " must be uninstalled first (" + blockedWhy + "), and you will have to log in again. TV Patcher does it by itself when it is opened or the TV is turned on"
-                        + (Puppet.connected ? "" : " (switch on “Operate the TV for you” to do it in the background)") + ".";
+                        + helpful(" (switch on “Operate the TV for you” to do it in the background)") + ".";
                 item(pkg, name, "pending", why, haveShown, version);
                 addPending(pkg, ip, name, "uninstall", why);
                 return;
@@ -695,7 +709,7 @@ final class Checker {
                 return;
             }
         }
-        String why = name + ": install failed. " + (r == null ? "" : r.toString());
+        String why = name + ": install failed. " + (r == null ? "" : r.plain());
         item(pkg, name, "failed", why, haveShown, version);
         problems.add(new Problem("app:" + pkg, why, true));
     }
@@ -750,6 +764,11 @@ final class Checker {
         else line = name + " " + (before == null || before.versionName.isEmpty() ? "" : from + " → ") + version;
         installed.add(line);
         // The install stays in the item list and log; successful installs do not send Telegram messages.
+    }
+
+    /** A hint about the accessibility service, for TVs where it is off and can be switched on. */
+    private String helpful(String hint) {
+        return Puppet.connected || Accesses.refused(ctx) ? "" : hint;
     }
 
     private void addPending(String pkg, String ip, String name, String kind, String why) throws Exception {

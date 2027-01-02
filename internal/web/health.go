@@ -91,7 +91,7 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 			failing++
 			serious = serious || t.Count >= seriousAfter
 		}
-		h.Reasons = append(h.Reasons, name(pkg)+": "+strings.TrimPrefix(t.Message, name(pkg)+": "))
+		h.Reasons = append(h.Reasons, about(name(pkg), t.Message))
 	}
 	var blocked []string                       // one reason for all of them, not one each
 	fetch := func(pkg string) store.AppState { // how getting this app for this TV's CPU went
@@ -143,7 +143,7 @@ func (s *Server) healthOf(row *deviceRow, a store.Agent, paired bool, wanted map
 			}
 			for _, it := range a.Report.Items { // it may be holding it back on purpose, and says why
 				if it.Package == pkg && it.State == "deferred" && it.Message != "" {
-					h.Reasons = append(h.Reasons, name(pkg)+": "+it.Message)
+					h.Reasons = append(h.Reasons, about(name(pkg), it.Message))
 				}
 			}
 		}
@@ -196,4 +196,12 @@ func span(d time.Duration) string {
 		return plural(max(h, 1), "hour")
 	}
 	return plural(int(d.Hours()/24), "day")
+}
+
+// about puts an app's name before what a TV said about it, unless that starts with the name already.
+func about(name, msg string) string {
+	if strings.HasPrefix(msg, name) {
+		return msg
+	}
+	return name + ": " + msg
 }

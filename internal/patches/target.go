@@ -43,6 +43,23 @@ func ParseTarget(v string) Target {
 	return t
 }
 
+// sameBuild says whether two names may mean the same build: "13.2.2" and "13.2.2 build 27250" do,
+// as labelled treats them, and two different builds of 13.2.2 do not.
+func sameBuild(a, b Target) bool {
+	return a.Label == b.Label || a.Name == b.Name && (a.Label == a.Name || b.Label == b.Name)
+}
+
+// judged marks the patches that none of their versions make fit for target.
+func judged(ps []Patch, target string) []Patch {
+	t := ParseTarget(target)
+	out := slices.Clone(ps)
+	for i, p := range out {
+		out[i].Unfit = target != "" && len(p.Versions) > 0 &&
+			!slices.ContainsFunc(p.Versions, func(v string) bool { return sameBuild(ParseTarget(v), t) })
+	}
+	return out
+}
+
 // NewTarget is a stored label together with the version codes the patch list gave for it.
 func NewTarget(label string, codes []uint32) Target {
 	t := ParseTarget(label)

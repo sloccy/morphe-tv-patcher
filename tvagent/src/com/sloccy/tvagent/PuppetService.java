@@ -42,10 +42,13 @@ public final class PuppetService extends AccessibilityService {
     // the run of grants
     private static volatile boolean granting;
     private boolean thenApp;
+    private int resumed;           // how often this run was cut off by a restart of the app
     private List<Accesses.Access> queue;
     private int qi;
     private long taskStart;
-    private int stage;
+    private int stage;             // 0 = looking for our row, 1 = on our own page, 2 = pressed a switch, 3 = made a choice
+    private boolean inList;        // the switch that was pressed is in our row of a list, not on a page of our own
+    private int presses;
     private int navStep;
     private int scrolls;
     private int attemptNo;
@@ -76,12 +79,42 @@ public final class PuppetService extends AccessibilityService {
             appLabel = getPackageManager().getApplicationLabel(getApplicationInfo()).toString();
             applyInfo();
             listenForScreenOn();
+            new Prefs(this).remove("puppet_refused");
+            if (resume()) return;
             if (MainActivity.settingUp) { // somebody is setting the app up and has just switched this on: do the rest for them
                 main.postDelayed(() -> grant(this, Accesses.missing(this)), 1_000L);
             }
         } catch (Throwable t) {
             Puppet.line("onServiceConnected failed: " + t);
         }
+    }
+
+    /**
+     * Goes on with a run of grants that ended with the process: Android 11 restarts an app the moment it may install apps.
+     * Only shortly after, and only so many times, so an access that keeps ending the process cannot go round for ever.
+     */
+    private boolean resume() {
+        Prefs prefs = new Prefs(this);
+        String[] was = prefs.get("grant_left").split("\\|"); // when, how often resumed, open the app at the end, the accesses
+        prefs.remove("grant_left");
+        if (was.length != 4) return false;
+        long ago = System.currentTimeMillis() - Long.parseLong(was[0]);
+        int times = Integer.parseInt(was[1]) + 1;
+        if (ago < 0 || ago > 60_000L || times > 3) return false;
+        List<String> left = new ArrayList<>(java.util.Arrays.asList(was[3].split(" ")));
+        Puppet.line("Android restarted the app while it was granting; going on with " + left);
+        granting = true;
+        main.postDelayed(() -> {
+            try {
+                thenApp = was[2].equals("1");
+                resumed = times;
+                begin(this, left);
+            } catch (Throwable t) {
+                granting = false;
+                Puppet.line("could not go on: " + t);
+            }
+        }, 1_000L);
+        return true;
     }
 
     /**
@@ -210,6 +243,7 @@ public final class PuppetService extends AccessibilityService {
         s.main.post(() -> {
             try {
                 s.thenApp = thenApp;
+                s.resumed = 0;
                 s.begin(c, keys);
             } catch (Throwable t) {
                 granting = false;
@@ -233,6 +267,7 @@ public final class PuppetService extends AccessibilityService {
             if (cs == null) return;
             String pkg = cs.toString();
             if (ev.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !ignoredFront(pkg)) {
+                if (PuppetRules.isSettings(Puppet.front) && !PuppetRules.isSettings(pkg) && queue == null) Accesses.noteChange(this, new Prefs(this));
                 Puppet.front = pkg;
                 Puppet.frontAt = System.currentTimeMillis();
             }
@@ -407,11 +442,13 @@ public final class PuppetService extends AccessibilityService {
 
     private void begin(Context c, List<String> keys) {
         queue = new ArrayList<>();
+        report.clear();
         for (String k : keys) {
             Accesses.Access a = Accesses.byKey(c, k);
-            if (a != null && a.puppetable && !a.granted.test(c)) queue.add(a);
+            if (a == null || !a.puppetable) continue;
+            if (!a.granted.test(c)) queue.add(a);
+            else if (resumed > 0) report.add("✓ " + a.name); // the one that restarted the app
         }
-        report.clear();
         qi = -1;
         applyInfo();
         Puppet.line("granting " + queue.size() + " accesses by itself");
@@ -433,6 +470,9 @@ public final class PuppetService extends AccessibilityService {
         attempts = SettingsMap.attempts(this, a, true);
         attemptNo = -1;
         taskStart = System.currentTimeMillis();
+        StringBuilder left = new StringBuilder();
+        for (int i = qi; i < queue.size(); i++) left.append(i > qi ? " " : "").append(queue.get(i).key);
+        new Prefs(this).putNow("grant_left", taskStart + "|" + resumed + "|" + (thenApp ? 1 : 0) + "|" + left);
         Puppet.line("opening settings for " + a.name);
         openNextAttempt();
     }
@@ -440,6 +480,8 @@ public final class PuppetService extends AccessibilityService {
     private void openNextAttempt() {
         if (queue == null) return;
         attemptNo++;
+        presses = 0;
+        inList = false;
         navStep = 0;
         stage = 0;
         scrolls = 0;
@@ -472,6 +514,7 @@ public final class PuppetService extends AccessibilityService {
                     endTask("on", true); // switched on, and the screen said nothing more
                 } else if (System.currentTimeMillis() - progressAt < STEP_TIMEOUT_MS) {
                     watch(task, attempt);
+                    process(); // a press that did nothing makes no event either, so look again without one
                 } else {
                     Puppet.line("  nothing has moved for " + STEP_TIMEOUT_MS / 1000 + " s, trying another way");
                     openNextAttempt();
@@ -528,8 +571,9 @@ public final class PuppetService extends AccessibilityService {
                 return;
             }
         }
-        if (stage == 2 && now - clickedAt > 3_000L) stage = 1; // it did not take: look again
-        // the list of apps being optimised is the other way round: on means Android may put the app to sleep
+        if (stage == 2 && now - clickedAt > 3_000L) stage = inList ? 0 : 1; // it did not take: look again
+        // The battery list says nothing certain: on means "may be put to sleep" on Android 14 and "may not" on 11. Only Android's own
+        // answer (granted, above) counts there.
         boolean wrong = a.key.equals("battery");
         int row = PuppetRules.pickRow(s.texts, appLabel);
         if (row >= 0 && stage == 0) {
@@ -541,11 +585,13 @@ public final class PuppetService extends AccessibilityService {
                 endTask("already on", true);
                 return;
             }
+            if (presses++ >= 3) return; // it does nothing here; the watchdog goes on to another way
             // press the row itself, not a switch inside it: on a TV the row is what takes the click
             Puppet.line("  pressing the row for " + appLabel);
             press(target != null ? target : rowNode);
             clickedAt = progressAt = now;
-            stage = sw != null ? 2 : 1;
+            inList = sw != null;
+            stage = inList ? 2 : 1;
             return;
         }
         if (row < 0 && stage == 0 && scrolls < 160) { // our app is further down the list
@@ -557,7 +603,8 @@ public final class PuppetService extends AccessibilityService {
         // Never on a list of apps: the first switch there belongs to some other app.
         boolean onOurPage = stage == 1 || s.checkable.size() == 1;
         int off = onOurPage ? PuppetRules.pickSwitch(s.checkable, s.checked, wrong) : -1;
-        if (off >= 0 && stage != 2) {
+        if (off >= 0 && stage != 2 && presses++ < 4) {
+            inList = false;
             Puppet.line("  pressing the switch on this page");
             press(s.checkNodes.get(off));
             clickedAt = progressAt = now;
@@ -597,10 +644,19 @@ public final class PuppetService extends AccessibilityService {
         Accesses.Access a = queue.get(qi);
         Puppet.line(a.name + ": " + result);
         report.add((ok ? "✓ " : "✗ ") + a.name + (ok ? "" : " (" + result + ")"));
-        // back out of the screens that were opened
-        int backs = 1 + Math.min(4, navStep + (stage >= 1 ? 1 : 0));
-        for (int i = 0; i < backs; i++) main.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), i * 400L);
-        main.postDelayed(this::next, backs * 400L + 800L);
+        backOut(8);
+    }
+
+    /** Leaves the settings screens that were opened, and only those: one press too many would land on what was there before. */
+    private void backOut(int most) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        boolean unknown = root == null || root.getPackageName() == null; // between two screens
+        if (most > 0 && (unknown || PuppetRules.isSettings(root.getPackageName().toString()))) {
+            if (!unknown) performGlobalAction(GLOBAL_ACTION_BACK);
+            main.postDelayed(() -> backOut(most - 1), 500L);
+            return;
+        }
+        main.postDelayed(this::next, 500L);
     }
 
     private void finishRun() {
@@ -608,13 +664,15 @@ public final class PuppetService extends AccessibilityService {
         for (String r : report) b.append(r).append('\n');
         Prefs prefs = new Prefs(this);
         prefs.put("grant_report", b.toString().trim());
+        prefs.remove("grant_left");
         Accesses.remember(this, prefs);
         Puppet.line("finished granting:\n" + b);
         queue = null;
         granting = false;
         listen(10_000L);
+        // what was waiting for this can go on, and so can a check that ended with the process
+        if (prefs.paired() && (thenApp || resumed > 0)) Scheduler.now(this, Scheduler.NOW, 0);
         if (!thenApp) return;
-        if (prefs.paired()) Scheduler.now(this, Scheduler.NOW, 0); // what was waiting for this can go on
         Intent back = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         try {
             startActivity(back);

@@ -42,6 +42,13 @@ final class Scheduler {
         js.schedule(b.build());
     }
 
+    /** Looks again when the server said an app will be there, if the check that just ended was told so. */
+    static boolean putOff(Context c, Prefs prefs) {
+        int seconds = prefs.getInt("put_off", 0);
+        if (seconds > 0) now(c, RETRY, seconds * 1000L);
+        return seconds > 0;
+    }
+
     /** Arms the backup alarm for one interval from now (replacing the one already armed); inexact, so it is batched with other wake-ups. */
     static void armAlarm(Context c, Prefs prefs) {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);

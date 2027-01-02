@@ -106,8 +106,10 @@ final class Download {
             if (code != 200 && code != 206) {
                 String body = text(c.getErrorStream());
                 log.accept("HTTP GET " + url + " -> " + code + "  body: " + body);
-                long later = c.getHeaderFieldInt("Retry-After", 0);
-                if (code == 503 && later > 0) throw new Later(said(body), later);
+                // the server's own "come back later", not that of a proxy in front of it
+                if (code == 503 && "1".equals(c.getHeaderField("X-Tv-Patcher-Building"))) {
+                    throw new Later(said(body), Math.max(60, Math.min(3600, c.getHeaderFieldInt("Retry-After", 300))));
+                }
                 String why = "download refused: HTTP " + code + " " + said(body);
                 if (code >= 500 || code == 429 || code == 408) throw new IOException(why); // a proxy or server having a moment
                 throw new Refused(why);

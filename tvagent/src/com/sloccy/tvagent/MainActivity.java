@@ -67,6 +67,7 @@ public final class MainActivity extends Activity {
     private ScrollView leftScroll;     // the status and the buttons; null when the page stacks
     private ScrollView appsScroll;     // the list on the right of the home screen; null when the page stacks
     private final List<Button> homeButtons = new ArrayList<>();
+    private Button without;            // "Go on without this switch", while it is offered
     private Button lastLeft;           // the button D-pad left returns to
     private String homeSig = "";
     private String appsSig = "";
@@ -102,6 +103,7 @@ public final class MainActivity extends Activity {
         log.hide(prefs.telegramToken());
         if (prefs.paired()) {
             Scheduler.schedule(this, prefs);
+            if (b == null) prefs.remove("finish_at"); // opened by a person: ask now what is waiting
             showHome();
         } else {
             showPermission();
@@ -288,6 +290,7 @@ public final class MainActivity extends Activity {
     private Accesses.Access launching; // the access whose screen was just opened, until we know it stayed open
     private List<SettingsMap.Attempt> tries;
     private int tryNo;
+    private int cameBack;              // how often somebody came back from the accessibility screen with the switch still off
     private long launchedAt;
 
     /**
@@ -303,8 +306,10 @@ public final class MainActivity extends Activity {
             return;
         }
         launching = a;
-        int remembered = prefs.getInt("open_" + a.key, 0);
-        launchFrom(remembered < tries.size() ? remembered : 0);
+        String worked = prefs.get("way_" + a.key); // by its name: another version may have other ways, or another order
+        int from = 0;
+        for (int i = tries.size() - 1; i >= 0; i--) if (tries.get(i).how.equals(worked)) from = i; // the first of that name
+        launchFrom(from);
     }
 
     private void launchFrom(int from) {
@@ -316,7 +321,8 @@ public final class MainActivity extends Activity {
                 log.line("opened " + launching.name + " via " + tries.get(i).how);
                 String how = tries.get(i).how;
                 if (!launching.path.isEmpty() && (how.startsWith("Settings (") || how.startsWith("the Apps page"))) {
-                    toast("Opened Settings. Go to: " + launching.path);
+                    String path = launching.path; // read while walking through the menus, so it stays for a while
+                    for (int k = 0; k < 4; k++) ui.postDelayed(() -> toast(path), k * 3_500L);
                 }
                 return;
             } catch (Exception e) {
@@ -340,8 +346,13 @@ public final class MainActivity extends Activity {
                 launching = null;
             }
         } else {
-            prefs.putInt("open_" + launching.key, tryNo);
+            prefs.put("way_" + launching.key, tries.get(tryNo).how);
+            boolean still = launching.key.equals("puppet") && !launching.granted.test(this);
             launching = null;
+            if (still && screen == Screen.PERMISSION && !Accesses.refused(this)) {
+                cameBack++;
+                showPermission();
+            }
         }
     }
 
@@ -353,12 +364,11 @@ public final class MainActivity extends Activity {
 
     /** Why the accessibility service is off, in plain words, and the one thing the app can do about it. */
     private String puppetStatus() {
-        String restricted = DeviceFacts.restrictedSettings(this);
         if (Puppet.connected) return "Running.";
         if (Accesses.puppetEnabled(this)) return "Switched on in Android's list, but not running yet. Give it a few seconds.";
-        if (restricted.equals("blocked")) {
-            return "Android is blocking this switch (“restricted settings”) because TV Patcher was installed from a file. Try “Lift the restriction” below. "
-                    + "Or, in Settings → Apps → TV Patcher, open the menu and choose “Allow restricted settings” (Android only shows it after you have tried the switch once).";
+        if (Accesses.refused(this) && Build.VERSION.SDK_INT >= 33) {
+            return "If this switch turns itself off again, Android blocks it for apps installed from a browser or a file. Only a computer can allow it, with ADB: "
+                    + "adb shell appops set " + getPackageName() + " ACCESS_RESTRICTED_SETTINGS allow";
         }
         return "Not on." + (prefs.paired() ? " If it turns itself off again, press “Send the debug log” on the Logs screen: it records why." : "");
     }
@@ -366,29 +376,6 @@ public final class MainActivity extends Activity {
     private void puppetHelp() {
         final TextView t = text(puppetStatus(), 16, Ui.MUTED, false);
         labels.add(() -> t.setText(puppetStatus()));
-        final Button lift = button("Lift the restriction (reinstall TV Patcher as if from a store)", this::liftRestriction);
-        labels.add(() -> lift.setVisibility(DeviceFacts.restrictedSettings(this).equals("blocked") && !Puppet.connected ? View.VISIBLE : View.GONE));
-        lift.setVisibility(DeviceFacts.restrictedSettings(this).equals("blocked") && !Puppet.connected ? View.VISIBLE : View.GONE);
-    }
-
-    /**
-     * Reinstalls TV Patcher over itself through the installer, saying the install came from a store, which is what
-     * Android looks at when it decides to restrict what an app may ask for. Android asks once; afterwards the row shows
-     * whether it worked. An experiment: if the state does not change, the debug log says so.
-     */
-    private void liftRestriction() {
-        toast("Android will ask to update TV Patcher: choose Update.");
-        new Thread(() -> {
-            try {
-                java.io.File self = new java.io.File(getCacheDir(), "self.apk");
-                java.nio.file.Files.copy(new java.io.File(getApplicationInfo().sourceDir).toPath(), self.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                log.line("lifting the restriction: reinstalling TV Patcher from its own file, installer " + DeviceFacts.installer(this));
-                Installer.Result r = Installer.install(this, self, getPackageName(), launcher, log);
-                log.line("reinstall result: " + r);
-            } catch (Exception e) {
-                log.error("lifting the restriction", e);
-            }
-        }).start();
     }
 
     /** The accesses that matter most, shared by the wizard and the settings. */
@@ -397,9 +384,22 @@ public final class MainActivity extends Activity {
             text("This TV is on Android " + Build.VERSION.RELEASE + ", which asks before every install and update. Switch on "
                     + "“Operate the TV for you” and TV Patcher presses those for you; without it, someone has to press Install.", 17, Ui.WARN, false);
         }
-        for (String k : Accesses.ESSENTIAL) {
+        List<String> keys = new ArrayList<>(java.util.Arrays.asList(Accesses.ESSENTIAL));
+        if (Accesses.refused(this)) { // what a person can still do comes first
+            keys.remove("puppet");
+            keys.remove("overlay");
+            keys.add("puppet");
+        }
+        without = null;
+        for (String k : keys) {
             Accesses.Access a = Accesses.byKey(this, k);
             if (a != null) accessRow(a);
+            if (k.equals("puppet") && cameBack > 0 && screen == Screen.PERMISSION && !Puppet.connected && !Accesses.refused(this)) {
+                without = button("Go on without this switch", () -> {
+                    prefs.putInt("puppet_refused", 1);
+                    showPermission();
+                });
+            }
         }
     }
 
@@ -433,13 +433,23 @@ public final class MainActivity extends Activity {
 
     private void showPermission() {
         screen(Screen.PERMISSION, "Set up TV Patcher", prefs.paired() ? "One switch" : "Step 1 of 3 · One switch");
-        text("Choose the first button, then TV Patcher at the end of the list, and switch it on. TV Patcher switches on the others "
-                + "itself and comes back here. From then on it updates your apps without asking you anything.", 20, Ui.FG, false);
+        if (Accesses.refused(this)) {
+            text("TV Patcher works without that switch. Switch on “Install apps” and “Usage access” "
+                    + "below. Android then asks you once for each new app" + (PuppetRules.silentUpdates(Build.VERSION.SDK_INT)
+                    ? ", and updates come by themselves." : " and for each update. If this TV closes TV Patcher along the way, open it again."), 20, Ui.FG, false);
+        } else if (cameBack > 0) {
+            text("The switch is still off. If you did switch it on and it went off again by itself, this TV does not allow it: "
+                    + "go on without it. Otherwise choose the first button again, then TV Patcher at the end of the list.", 20, Ui.FG, false);
+        } else {
+            text("Choose the first button, then TV Patcher at the end of the list, and switch it on. TV Patcher switches on the others "
+                    + "itself and comes back here. From then on it updates your apps without asking you anything.", 20, Ui.FG, false);
+        }
         space(8);
         permissionRows();
         space(8);
         Button next = button(prefs.paired() ? "Done" : "Next", true, this::afterPermission);
         if (Accesses.missing(this).isEmpty()) next.requestFocus();
+        else if (without != null && cameBack > 1) without.requestFocus();
         else focusFirst();
     }
 
@@ -754,7 +764,7 @@ public final class MainActivity extends Activity {
                         target.requestFocus();
                         return true;
                     }
-                } else if ((k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) && f instanceof Button && homeButtons.contains(f)) {
+                } else if (appsScroll != null && (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) && f instanceof Button && homeButtons.contains(f)) {
                     // up and down stay among the buttons: the nearest thing above the first one is an app, where OK reinstalls it
                     int step = k == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1;
                     int i = homeButtons.indexOf(f) + step;
@@ -856,7 +866,7 @@ public final class MainActivity extends Activity {
         homePending.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
         if (n > 0) {
             homePendingText.setText(n + (n == 1 ? " change is" : " changes are") + " waiting for Android's confirmation. TV Patcher finishes "
-                    + (n == 1 ? "it" : "them") + " by itself" + (Puppet.connected ? "" : "; switch on “Operate the TV for you” and it can do it in the background")
+                    + (n == 1 ? "it" : "them") + " by itself" + (Puppet.connected || Accesses.refused(this) ? "" : "; switch on “Operate the TV for you” and it can do it in the background")
                     + "." + (uninstall ? " Uninstalling an app means logging in to it again." : ""));
         }
 
@@ -915,11 +925,18 @@ public final class MainActivity extends Activity {
     private void maybeFinish() {
         if (Checker.running()) return;
         int n = 0;
+        boolean fresh = false; // something nobody was asked about yet
+        StringBuilder asked = new StringBuilder();
+        String before = " " + prefs.get("finish_for") + " ";
         try {
             JSONArray arr = new JSONArray(prefs.get("pending_json").isEmpty() ? "[]" : prefs.get("pending_json"));
             for (int i = 0; i < arr.length(); i++) {
                 String kind = arr.getJSONObject(i).optString("kind");
-                if (kind.equals("confirm") || kind.equals("uninstall")) n++;
+                if (!kind.equals("confirm") && !kind.equals("uninstall")) continue;
+                n++;
+                String pkg = arr.getJSONObject(i).optString("package");
+                asked.append(pkg).append(' ');
+                if (!before.contains(" " + pkg + " ")) fresh = true;
             }
         } catch (Exception ignored) {
             // none
@@ -934,8 +951,9 @@ public final class MainActivity extends Activity {
         }
         if (n == 0 && !helper) return;
         long now = System.currentTimeMillis();
-        if (now - prefs.getLong("finish_at", 0) < 10 * 60_000L) return;
+        if (!fresh && now - prefs.getLong("finish_at", 0) < 10 * 60_000L) return; // the same question again only after a while
         prefs.putLong("finish_at", now);
+        prefs.put("finish_for", asked.toString().trim());
         if (helper) prefs.put("helper_asked", "1");
         background("finishing what was waiting", true, launcher);
     }

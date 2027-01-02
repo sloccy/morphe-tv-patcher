@@ -43,6 +43,7 @@ final class Installer {
     static final class Result {
         int status = Integer.MIN_VALUE; // PackageInstaller.STATUS_*
         String message = "";
+        int legacy = Integer.MIN_VALUE; // Android's older, finer number for the same, when it gives one
         String other = "";              // EXTRA_OTHER_PACKAGE_NAME: the app that is in the way
         boolean timedOut;
         boolean needsUser;              // it wanted a confirmation, and nobody was there to give it
@@ -50,16 +51,23 @@ final class Installer {
 
         boolean ok() { return status == PackageInstaller.STATUS_SUCCESS; }
 
-        /** Android refuses to replace the app: other signing key, or an older version. Only an uninstall gets past it. */
+        /** Android refuses to replace the installed app, and only an uninstall gets past it. */
         boolean needsUninstall() {
-            String m = message.toUpperCase(java.util.Locale.ROOT);
-            return status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
-                    || m.contains("UPDATE_INCOMPATIBLE") || m.contains("VERSION_DOWNGRADE")
-                    || m.contains("INCONSISTENT_CERTIFICATES") || m.contains("SIGNATURES_DO_NOT_MATCH");
+            return PuppetRules.needsUninstall(status == PackageInstaller.STATUS_FAILURE_CONFLICT, message);
+        }
+
+        /** Somebody answered Android's question with Cancel. */
+        boolean cancelled() {
+            return status == PackageInstaller.STATUS_FAILURE_ABORTED && PuppetRules.saidNo(message);
+        }
+
+        /** Why it failed, for a person; the log has Android's own words. */
+        String plain() {
+            return PuppetRules.installFailure(status == PackageInstaller.STATUS_FAILURE_STORAGE, message, toString());
         }
 
         @Override public String toString() {
-            return "status=" + status + " (" + name(status) + ") message=\"" + message + "\"" + (other.isEmpty() ? "" : " other=" + other)
+            return "status=" + status + " (" + name(status) + ") message=\"" + message + "\"" + (legacy != Integer.MIN_VALUE ? " legacy=" + legacy : "") + (other.isEmpty() ? "" : " other=" + other)
                     + (timedOut ? " TIMED OUT" : "") + (needsUser ? " needsUser" : "");
         }
     }
@@ -247,7 +255,8 @@ final class Installer {
         }
         Result r = new Result();
         r.status = status;
-        r.message = (msg == null ? "" : msg) + (legacy != Integer.MIN_VALUE ? " (legacy " + legacy + ")" : "");
+        r.message = msg == null ? "" : msg;
+        r.legacy = legacy;
         r.other = other == null ? "" : other;
         w.done.complete(r);
     }

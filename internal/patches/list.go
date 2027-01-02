@@ -20,6 +20,8 @@ type Patch struct {
 	// Versions are the versions of the app this patch is for; none means any. Morphe leaves a patch
 	// that does not fit out without calling it a failure, so the page says it beforehand.
 	Versions []string `json:"versions,omitempty"`
+	// Unfit says that none of them is the version built by default.
+	Unfit bool `json:"unfit,omitempty"`
 }
 
 // App is one app the patch bundle supports.
@@ -130,7 +132,7 @@ type List struct {
 func (l *List) SetPatches(perPkg map[string][]Patch, universal []Patch) {
 	l.Universal = universal
 	for i := range l.Apps {
-		l.Apps[i].Patches = perPkg[l.Apps[i].Package]
+		l.Apps[i].Patches = judged(perPkg[l.Apps[i].Package], l.Apps[i].Target)
 	}
 }
 
@@ -250,7 +252,7 @@ func ParseList(data []byte) (*List, error) {
 	l := &List{Version: f.Version, Universal: universal, byPkg: map[string]*App{}}
 	for pkg, vs := range versions {
 		a := buildApp(pkg, f.AppNames[pkg], vs, stableMark[pkg])
-		a.Patches = perPkgPatches[pkg]
+		a.Patches = judged(perPkgPatches[pkg], a.Target)
 		if f.AppNames[pkg] == "" {
 			a.Name = pkg
 		}

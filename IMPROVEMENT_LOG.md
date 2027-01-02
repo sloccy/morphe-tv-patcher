@@ -62,7 +62,7 @@ app no longer uses up Run now; a clock that was wrong does not hold updates back
 
 ### Implemented, not fully verified
 
-- Version 29 of the app has **not run on any Android device**: resuming a download, being stopped by Android's job limits, the report of a failed self-update.
+- Version 29 of the app had not run on any Android device then; its successors have, see the fourth round.
 - Delivery to the real Telegram service (only a fake one was used).
 
 ## Third round: the whole chain, for real (2027-01-01)
@@ -109,9 +109,65 @@ Real GitHub, APKMirror, `apksigner` and Morphe 2.9.0 with patches v1.75.0; the T
 The handed-over environment notes (830 lines) and plan were replaced by a `Makefile` and a short README section. What they recommended and was still missing is done:
 make targets, a local signing key made on first use, a pretend TV, and `GITHUB_API_URL` / `TELEGRAM_API_URL` / `APKMIRROR_BASE_URL`.
 
+## Fourth round: the TV app on Android TV 11, 12, 13 and 14 (2027-01-01)
+
+Google's Android TV emulator images, one script, the same story on each: install, set up with the remote, pair with the code, tick two apps, close the app, and
+watch the apps arrive. All with version 34 of the TV app and a local server; nothing live was touched.
+
+| | 11 | 12 | 13 | 14 |
+|---|---|---|---|---|
+| One switch sets everything up, and the wizard goes on by itself | yes | yes | yes | yes |
+| Pairing with the code; both apps arrive with TV Patcher closed | yes | yes | yes | yes |
+| Update: silent, or (11) the confirmation pressed by the app | yes | yes | yes | yes |
+| Update while asleep: done without waking, or (11) waits and is done when the TV is turned on | yes | yes | yes | yes |
+| The app on screen is left alone, the page says why, updated once closed | yes | yes | yes | yes |
+| An app removed by hand comes back | yes | yes | yes | yes |
+| A download cut twice goes on at the same byte | yes | yes | yes | yes |
+| Restart, then TV Patcher updates itself and keeps its switches | yes | yes | yes | yes |
+| Installed from a browser (switch blocked): guided, works without it | no block | no block | not blocked | yes |
+| Update from version 27, the one on `main`, when only the server is replaced | yes | not tried | not tried | yes |
+
+**About the apps used.** 14 got the really patched Netflix clone and Prime Video. The 11 and 12 images run only x86 programs, and the 13 image says it runs ARM but does not
+(the untouched Prime Video crashes there too). Those got the same patched apps with one dummy x86 library added after patching, so installing and updating are
+real there but the apps themselves only show an empty screen.
+
+**The update from `main`:** a TV set up with version 27 and the server of that time, both apps installed. After the server alone was replaced the TV was still paired, TV Patcher
+updated itself, its switches were kept, and no app was installed or patched again.
+
+**Also verified:** `make e2e` with an empty folder (Netflix: found, downloaded, checked, patched and taken by the pretend TV in under two minutes); the container image, built with podman
+and run read-only without privileges, patches both apps; a reinstall asked for while the server is building the app again is done once it is there.
+
+### Bugs this found, all fixed
+
+- **An install refused for another reason led to an uninstall.** Any "incompatible" answer (wrong CPU, Android too old) made TV Patcher ask to remove the app, which would have cost a
+  working copy and its login. Only another signing key or a newer installed version does now (`PuppetRules.needsUninstall`, 8 cases in `puppet_test.go`).
+- **Android 11: setup stopped halfway.** Android restarts an app the moment it may install apps, and the rest of the switches were forgotten. The run is now resumed.
+- **Android 11: the first button opened the captions screen**, then a page without the switch. It now opens Settings and shows the way.
+- **Settings reopened where somebody had left it**, so the way through its menus was not found. It is opened afresh.
+- **A press that did nothing was never repeated**, and on a list of apps the retry could have pressed the first switch, another app's.
+- **Back was pressed a guessed number of times**; now only while a settings screen is in front.
+- **A blocked switch was a dead end** ("Not on."). The wizard now explains it and goes on with two other switches. The "reinstall to lift it" button is gone: it does not lift it.
+- **Cancel was reported as an error** in Android's words and counted as a failure. It is now something to confirm, asked again when the app is opened.
+- **An app ticked soon after another waited**: the TV looked every minute only until the first app, and asked nothing new for ten minutes. Both fixed.
+- Found on 14 before: a restart right after setup lost the switches (repaired by itself), a file being rebuilt was reported as a failure, the page did not say why an
+  update waits, and the patch editor offered patches that do not fit the version.
+
+### The second independent review
+
+Nine findings on the third round, all fixed with a test each (commit `2f47d53` and the ones after it).
+
+### The third independent review (version 31 to 34)
+
+Eleven findings, all fixed: a retry scheduled from within the check it would have stopped; a proxy's 503 taken for the server's own; a requested reinstall forgotten when the file
+was not ready; switches noted as on that never were, and one switched off by a person just before a restart switched on again; leaving the Accessibility screen once taken for a
+refusal; a remembered way into Settings that meant another one after an update; Android's wordless "conflict"; the D-pad on narrow screens; install failures of different kinds
+reported as one; a patch for "13.2.2" shown as not fitting "13.2.2 build 27250". Those the server or plain Java decides have tests. The D-pad on narrow screens, the switch turned
+off just before a restart and the wordless conflict were not seen on a device.
+
 ### Outstanding
 
-- **Version 30 of the TV app has not run on any Android device or emulator.** On a TV: update 28 → 30; switch Wi-Fi off during a large download; remove an app by hand
-  and see it come back; leave it in standby for a day.
-- The real Telegram service was not used.
-- The image was not built.
+- **Patched Netflix does not open on the Android 14 emulator; the original does.** It stops as the patch loads its injection library (Frida), inside the emulator's ARM translation.
+  Whether it opens on a real TV was not checked here. Patched Prime Video does open on 14.
+- **No real TV was used**, so makers' own changes to Android (Shield, onn) are not covered by this round; nor is a day in standby.
+- Downloading the other 21 apps: APKMirror asked this machine for a browser check on some of them. FlareSolverr was not started; its client is tested against a pretend one.
+- The real Telegram service was not used. The arm64 image was not built here (CI does).

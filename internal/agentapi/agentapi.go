@@ -465,6 +465,7 @@ func (s *Server) apkFile(w http.ResponseWriter, r *http.Request, a store.Agent) 
 		if d.SHA256 == sha {
 			if s.Servable != nil && !s.Servable(d) {
 				w.Header().Set("Retry-After", "300")
+				w.Header().Set("X-Tv-Patcher-Building", "1") // so that a proxy's own 503 is not taken for this
 				fail(w, http.StatusServiceUnavailable, "the server is building this app again")
 				return
 			}

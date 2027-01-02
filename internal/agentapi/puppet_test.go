@@ -69,6 +69,19 @@ public class Main {
     p("label_none", PuppetRules.pickLabel(L("Network", "Sound"), "apps"));
     p("label_other_name", PuppetRules.pickLabel(L("Usage access", "Energy optimization", "Display over other apps"), "battery optimi|energy optimi"));
     p("label_first_name_wins", PuppetRules.pickLabel(L("Energy optimization", "Battery optimization"), "battery optimi|energy optimi"));
+    p("uninstall_other_key", PuppetRules.needsUninstall(true, "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.x signatures do not match previously installed version; ignoring!"));
+    p("uninstall_downgrade", PuppetRules.needsUninstall(false, "INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected"));
+    p("uninstall_conflict_no_words", PuppetRules.needsUninstall(true, ""));
+    p("uninstall_failure_no_words", PuppetRules.needsUninstall(false, null));
+    p("uninstall_wrong_cpu", PuppetRules.needsUninstall(false, "INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries, res=-113"));
+    p("uninstall_old_android", PuppetRules.needsUninstall(false, "INSTALL_FAILED_OLDER_SDK"));
+    p("uninstall_other_app_in_the_way", PuppetRules.needsUninstall(true, "INSTALL_FAILED_CONFLICTING_PROVIDER: used by com.y"));
+    p("uninstall_broken_file", PuppetRules.needsUninstall(false, "INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES"));
+    p("said_no", PuppetRules.saidNo("INSTALL_FAILED_ABORTED: User rejected permissions"));
+    p("said_nothing", PuppetRules.saidNo("INSTALL_FAILED_ABORTED: Session was abandoned"));
+    p("why_cpu", PuppetRules.installFailure(false, "INSTALL_FAILED_NO_MATCHING_ABIS: res=-113", "x"));
+    p("why_space", PuppetRules.installFailure(true, "", "x"));
+    p("why_other", PuppetRules.installFailure(false, "odd", "x"));
     p("restricted_old_android", PuppetRules.restricted(31, 1));
     for (int sdk : new int[]{30, 31, 32, 33, 34, 35}) p("silent_" + sdk, PuppetRules.silentUpdates(sdk));
     p("restricted_allowed", PuppetRules.restricted(34, 0));
@@ -116,6 +129,10 @@ public class Main {
 		"tiny_label_does_not_match_everything": "-1", "row": "1", "no_row": "-1", "switch_off": "2", "no_switch_off": "-1", "switch_on": "1",
 		"battery_choice":   "1",
 		"label_exact_wins": "2", "label_contains": "0", "label_spelling": "0", "label_prefers_exact": "1", "label_none": "-1", "label_other_name": "1", "label_first_name_wins": "1",
+		"uninstall_other_key": "true", "uninstall_downgrade": "true", "uninstall_conflict_no_words": "true", "uninstall_failure_no_words": "false",
+		"uninstall_wrong_cpu": "false", "uninstall_old_android": "false", "uninstall_other_app_in_the_way": "false", "uninstall_broken_file": "false",
+		"said_no": "true", "said_nothing": "false",
+		"why_cpu": "This build is not made for this TV's processor.", "why_space": "There is not enough free space on the TV.", "why_other": "x",
 		"restricted_old_android": "not applicable", "restricted_allowed": "allowed", "restricted_ignored": "blocked",
 		"restricted_errored": "blocked", "restricted_unknown": "unknown", "view_screen_off": "false", "view_playing": "true", "view_app_in_front": "true", "view_home_screen": "false",
 		"view_screensaver": "false", "view_settings": "false", "view_our_own_app": "false", "view_unknown_front_silent": "false",
