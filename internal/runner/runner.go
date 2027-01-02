@@ -760,7 +760,10 @@ func (r *Runner) appGroup(ctx context.Context, o Options, ld *loaded, pkg, name,
 		}
 		fatal := fe != nil && fe.Fatal
 		// being turned away does not change what was found out before
-		playStore := fe != nil && (fe.PlayStore || (fe.Blocked && r.Store.App(fetchKey).LastFetchError == sources.ErrPlayStore.Error()))
+		playStore := fe != nil && (fe.PlayStore || (fe.Blocked && r.Store.App(fetchKey).PlayStoreOnly == newest))
+		if playStore {
+			_ = r.Store.UpdateApp(fetchKey, func(a *store.AppState) { a.PlayStoreOnly = newest })
+		}
 		r.again = r.again || (!fatal && !playStore)
 		switch {
 		case playStore:

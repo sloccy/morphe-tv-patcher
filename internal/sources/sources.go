@@ -134,7 +134,7 @@ func Fetch(ctx context.Context, e *Env, a App, sdk int) (*Fetched, error) {
 		if !errors.Is(err, apkmirror.ErrBlocked) || errors.Is(err, flaresolverr.ErrUnavailable) {
 			blocked = false
 		}
-		missing = missing && errors.Is(err, apkmirror.ErrNotFound) && !errors.Is(err, apkmirror.ErrNoBuild)
+		missing = missing && errors.Is(err, apkmirror.ErrNotFound) && !errors.Is(err, apkmirror.ErrNoBuild) && !errors.Is(err, apkmirror.ErrIncompatible)
 		playStore = playStore || errors.Is(err, apkmirror.ErrPlayStore)
 		if errors.Is(err, apkmirror.ErrNoBuild) {
 			noBuild = true

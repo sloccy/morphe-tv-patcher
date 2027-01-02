@@ -257,6 +257,7 @@ type AppState struct {
 	Slug           string `json:"apkmirror_slug,omitempty"`
 	FetchFailures  int    `json:"fetch_failures,omitempty"`
 	LastFetchError string `json:"last_fetch_error,omitempty"`
+	PlayStoreOnly  string `json:"play_store_only,omitempty"`  // the version APKMirror was seen to have no file of
 	LastFetchAlert int64  `json:"last_fetch_alert,omitempty"` // unix seconds
 	FirstFailure   int64  `json:"first_failure,omitempty"`    // unix seconds of the first failure in the current streak
 	FatalAlerted   bool   `json:"fatal_alerted,omitempty"`    // the alert that went out was about a wrong or tampered file

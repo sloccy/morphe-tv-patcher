@@ -153,7 +153,7 @@ const releasePages = 3
 // appReleases returns the release links for a version from the app's release listing, best first,
 // reading newest-first until a page has some. The listing, not the app's own page: that one shows
 // only the newest few releases and has no further pages.
-func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target) ([]string, error) {
+func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target) (found []string, all bool, err error) {
 	category := url.QueryEscape(slug[strings.LastIndex(slug, "/")+1:])
 	for page := 1; page <= releasePages; page++ {
 		c.pause(ctx, 2*time.Second, 6*time.Second)
@@ -164,9 +164,9 @@ func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target)
 		list, err := c.F.Page(ctx, u, c.base()+"/")
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
-				break
+				return nil, true, nil
 			}
-			return nil, err
+			return nil, false, err
 		}
 		hrefs := make([]string, 0, 64)
 		for _, a := range find(list.Doc, isA) {
@@ -176,16 +176,16 @@ func (c *Client) appReleases(ctx context.Context, slug string, t patches.Target)
 			}
 		}
 		if len(hrefs) == 0 {
-			break // past the last page
+			return nil, true, nil // past the last page
 		}
 		if found := pickReleases(hrefs, releaseCores(t)); len(found) > 0 {
 			for i, h := range found {
 				found[i] = c.base() + h
 			}
-			return found, nil
+			return found, false, nil
 		}
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 // FindRelease finds the release page for a version under an app page. The URL is guessed
@@ -207,12 +207,15 @@ func (c *Client) findRelease(ctx context.Context, slug string, t patches.Target)
 		return "", nil, err
 	}
 	refused := err
-	releases, err := c.appReleases(ctx, slug, t)
+	if errors.Is(refused, ErrChallenge) {
+		ctx = context.WithValue(ctx, sameApp{}, true)
+	}
+	releases, all, err := c.appReleases(ctx, slug, t)
 	if err != nil {
 		return "", nil, err
 	}
-	if errors.Is(refused, ErrChallenge) && slices.Contains(releases, guess) {
-		return "", nil, refused // the page is real, and so is the check on it
+	if errors.Is(refused, ErrChallenge) && (slices.Contains(releases, guess) || (len(releases) == 0 && !all)) {
+		return "", nil, refused // the page is real, or may be, and so is the check on it
 	}
 	if len(releases) == 0 {
 		return "", nil, fmt.Errorf("%w: %s for %s", ErrNotFound, t.Label, slug)
@@ -329,8 +332,13 @@ func (c *Client) fetchSlug(ctx context.Context, req AppRequest, slug string) (f 
 	}
 	// the same version can have a second release page
 	c.pause(ctx, 2*time.Second, 6*time.Second)
-	others, lerr := c.appReleases(ctx, slug, t)
+	others, _, lerr := c.appReleases(ctx, slug, t)
+	// "Only on Google Play" is final, so it is not said while a second page could not be looked at.
+	unsure := func(why error) bool { return errors.Is(err, ErrPlayStore) && errors.Is(why, ErrBlocked) }
 	if lerr != nil {
+		if unsure(lerr) {
+			return f, rel, lerr
+		}
 		return f, rel, err
 	}
 	for _, u := range others {
@@ -340,6 +348,9 @@ func (c *Client) fetchSlug(ctx context.Context, req AppRequest, slug string) (f 
 		c.pause(ctx, 2*time.Second, 6*time.Second)
 		p, perr := c.F.Page(ctx, u, c.base()+"/")
 		if perr != nil {
+			if unsure(perr) {
+				return f, rel, perr
+			}
 			break
 		}
 		next, nerr := c.fromRelease(ctx, req, slug, t, u, p)
@@ -557,7 +568,9 @@ func (c *Client) Fetch(ctx context.Context, req AppRequest) (Result, error) {
 			return Result{Path: f.path, Slug: slug, ReleaseURL: rel, Available: f.available, Offered: f.offered, Matched: f.matched}, true, nil
 		case errors.Is(err, ErrNotFound):
 			slog.Info("apkmirror candidate rejected", "slug", slug, "err", err)
-			lastNotFound = err
+			if !errors.Is(lastNotFound, ErrIncompatible) { // that one says more than what the search finds after it
+				lastNotFound = err
+			}
 			return Result{}, false, nil
 		}
 		return Result{}, false, err

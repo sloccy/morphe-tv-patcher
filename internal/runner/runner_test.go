@@ -153,8 +153,10 @@ func (rg *rig) tvTakes() {
 
 // fetchState is how getting an app went for the boxes that report the default CPU list.
 func (rg *rig) fetchState(pkg string) store.AppState {
-	return rg.st.App(store.FetchKey(pkg, abi.Key(rg.cpu(""))))
+	return rg.st.App(rg.fetchKey(pkg))
 }
+
+func (rg *rig) fetchKey(pkg string) string { return store.FetchKey(pkg, abi.Key(rg.cpu(""))) }
 
 func (rg *rig) latest(src store.Source) (*patches.Release, error) {
 	if err := rg.sourceErr[src.ID]; err != nil {

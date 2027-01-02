@@ -31,6 +31,9 @@ var (
 	// ErrNoBuild: the release exists but none of its builds runs on this device's CPU (it is
 	// reported together with ErrNotFound, so callers that only care about "not found" still work).
 	ErrNoBuild = errors.New("no build for this device's CPU")
+	// ErrIncompatible: the release exists but needs a newer Android than this device has. It comes
+	// with ErrNotFound, as ErrNoBuild does.
+	ErrIncompatible = errors.New("no build for this device's Android version")
 	// ErrUnavailable: the release is there but the wanted build cannot be downloaded from it. It
 	// deliberately does not wrap ErrNotFound: this is the right app page, so no other is searched.
 	ErrUnavailable = errors.New("not downloadable from APKMirror")

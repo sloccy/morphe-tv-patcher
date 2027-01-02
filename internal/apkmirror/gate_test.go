@@ -68,6 +68,28 @@ func TestGateBlockClosesForEveryoneAndGrows(t *testing.T) {
 	}
 }
 
+// An app's guessed page and then its list: two checks met, but one app. Five of those are not the whole site.
+func TestASecondCheckForTheSameAppIsNotCounted(t *testing.T) {
+	g := NewGate(0, time.Minute)
+	f := &Gated{F: challenged{}, G: g}
+	again := context.WithValue(context.Background(), sameApp{}, true)
+	for range challengeLimit - 1 {
+		_, _ = f.Page(context.Background(), "guess", "")
+		_, _ = f.Page(again, "list", "")
+	}
+	if !g.BlockedUntil().IsZero() {
+		t.Fatal("five apps closed the gate for all others")
+	}
+	_, _ = f.Page(context.Background(), "guess", "")
+	if g.BlockedUntil().IsZero() {
+		t.Fatal("the sixth app should")
+	}
+}
+
+type challenged struct{ Fetcher }
+
+func (challenged) Page(context.Context, string, string) (*Page, error) { return nil, ErrChallenge }
+
 func TestTooManyRequestsIsNotAboutOnePage(t *testing.T) {
 	const check = "<title>Just a moment...</title>"
 	if err := classify("u", 429, check); !errors.Is(err, ErrBlocked) || errors.Is(err, ErrChallenge) {

@@ -208,6 +208,21 @@ Checked in a browser at 1100 and 400 pixels against a stand-in for APKMirror:
 - A version APKMirror does not have was reported with a search address and a folder on the server. It now says that the version is not there, or not yet, and that the server looks again.
 - A refused file no longer comes with advice that fits a failed download.
 
+### The fourth independent review (the commits after version 34)
+
+Six findings, all real, all fixed. Those on the server have tests, each seen to fail without its fix:
+
+| Finding | Test |
+|---|---|
+| "Only on Google Play" was kept per app, so a newer version nobody had looked for was called that too, and not tried again soon | `TestPlayStoreIsAboutOneVersion` |
+| The same was said although a second page of that version could not be looked at | `TestPlayStoreIsNotFinalWhileTheOtherPageIsOutOfReach` |
+| An app behind a browser check counted twice, so three of them paused all others | `TestASecondCheckForTheSameAppIsNotCounted` |
+| An old version behind a browser check was called missing because the newest 90 releases do not show it | `TestAnOldVersionBehindABrowserCheckIsNotCalledMissing` |
+| A version that needs a newer Android than the TV has was called missing | `TestBlockedMeansNothingElseIsWrong`, `TestSDKTooOldIsNotReportedAsNoBuild` |
+| On the TV, the alarm behind a retry could stop the check it had just started; so could a second job (found while fixing the first) | none: the two have to meet within moments, which was not seen on a device |
+
+The whole device run passed once more after this on Android 11, 12, 13 and 14, as did the update from version 27 on 14.
+
 ### Outstanding
 
 - **The Clone Netflix patch needs the original Netflix on the TV.** In the emulator the clone crashed each time the original was missing and opened when it was back (README).

@@ -510,6 +510,21 @@ func TestAnAppOnlyOnGooglePlayIsReportedAtOnce(t *testing.T) {
 	}
 }
 
+// What was found out about one version says nothing about the next.
+func TestPlayStoreIsAboutOneVersion(t *testing.T) {
+	rg := newRig(t)
+	rg.device(t, "TV", "10.0.0.6", prime)
+	away := map[string]error{prime: &sources.FetchError{Attempts: []string{"x"}, Blocked: true}}
+	rg.fetchErrFor = away
+	_ = rg.st.UpdateApp(rg.fetchKey(prime), func(a *store.AppState) {
+		a.FetchFailures, a.LastFetchError, a.PlayStoreOnly = 1, sources.ErrPlayStore.Error(), "an older one"
+	})
+	rg.r.Run(context.Background(), Options{})
+	if res := rg.r.Status().Results[0]; !rg.r.again || strings.Contains(res.Get, "play.google") || rg.fetchState(prime).LastFetchError != sources.TurnedAway {
+		t.Errorf("again %v: %+v", rg.r.again, res)
+	}
+}
+
 func TestWhenTheNextRunIs(t *testing.T) {
 	rg := newRig(t)
 	rg.r.Cfg.Interval, rg.r.Retry, rg.r.Settle = 6*time.Hour, 30*time.Minute, 0

@@ -23,6 +23,7 @@ func TestBlockedMeansNothingElseIsWrong(t *testing.T) {
 		{"the sidecar is down", apkmirror.ErrChallenge, down, false},
 		{"only on Google Play", apkmirror.ErrPlayStore, apkmirror.ErrBlocked, false},
 		{"not on APKMirror", apkmirror.ErrNotFound, apkmirror.ErrNotFound, false},
+		{"needs a newer Android", fmt.Errorf("%w: %w", apkmirror.ErrIncompatible, apkmirror.ErrNotFound), apkmirror.ErrNotFound, false},
 		{"not there, and blocked", apkmirror.ErrNotFound, apkmirror.ErrBlocked, false},
 		{"not there", errors.New("no such app"), apkmirror.ErrBlocked, false},
 	} {

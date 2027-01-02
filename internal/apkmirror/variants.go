@@ -174,6 +174,10 @@ func candidates(rel *Page, rows []Variant, t patches.Target, sdk int, abis []str
 	case otherBuild > 0 && tooNew == 0:
 		return nil, fmt.Errorf("%w: no build of %s with version code %v; the release offers %s", ErrUnavailable, t.Name, t.Codes, describe(rows))
 	}
+	if tooNew > 0 {
+		return nil, fmt.Errorf("%w: %w: Android API %d, %v (title %q); the release offers %s",
+			ErrIncompatible, ErrNotFound, sdk, abi.Normalize(abis), title, describe(rows))
+	}
 	return nil, fmt.Errorf("%w: no compatible variant (BUNDLE or APK for %v, Android API %d) on the release page (title %q); it offers %s",
 		ErrNotFound, abi.Normalize(abis), sdk, title, describe(rows))
 }

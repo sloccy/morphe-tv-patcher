@@ -518,6 +518,48 @@ func TestAWrongGuessMetWithABrowserCheckIsLookedUpInTheList(t *testing.T) {
 	}
 }
 
+// Only the newest releases are listed on the pages that are read, so an old version can be there unseen.
+func TestAnOldVersionBehindABrowserCheckIsNotCalledMissing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/uploads/") {
+			_, _ = fmt.Fprint(w, `<a href="/apk/p/app/app-9-release/">9</a>`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, "<title>Just a moment...</title>")
+	}))
+	defer srv.Close()
+	_, _, err := (&Client{F: NewDirect(Profiles[0]), Base: srv.URL, Sleep: noSleep}).FindRelease(context.Background(), "p/app", "1")
+	if !errors.Is(err, ErrChallenge) || errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+}
+
+// The same version can have a second page with a file. While that is unknown, nobody is sent for the file.
+func TestPlayStoreIsNotFinalWhileTheOtherPageIsOutOfReach(t *testing.T) {
+	const row = `<div class="table-row headerFont"><a class="accent_color" href="/v">v</a> 1 BUNDLE universal Android 5.0+</div>`
+	pages := map[string]string{
+		"/": "home", "/apk/p/app/app-1-release/": "com.x" + row,
+		"/v":        `<a class="downloadButton" href="/download.php?id=1">Play Store Download</a>`,
+		"/uploads/": `<a href="/apk/p/app/app-1-release/">1</a><a href="/apk/p/app/app-1-2-release/">1</a>`,
+	}
+	for _, refused := range []string{"/uploads/", "/apk/p/app/app-1-2-release/"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == refused {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = fmt.Fprint(w, "<html>"+pages[r.URL.Path]+"</html>")
+		}))
+		_, err := (&Client{F: NewDirect(Profiles[0]), Base: srv.URL, Sleep: noSleep}).Fetch(context.Background(),
+			AppRequest{Package: "com.x", Version: "1", Hint: "p/app", SDK: 31, DestDir: t.TempDir()})
+		srv.Close()
+		if !errors.Is(err, ErrBlocked) || errors.Is(err, ErrPlayStore) {
+			t.Errorf("%s refused: %v", refused, err)
+		}
+	}
+}
+
 // BBC iPlayer 1.0.1, January 2027: APKMirror has the page but no file. It is not a block, which
 // would stop every other app's download too, so the button is not even pressed.
 func TestAPlayStoreButtonIsNotABlock(t *testing.T) {
@@ -795,7 +837,7 @@ func TestSDKTooOldIsNotReportedAsNoBuild(t *testing.T) {
 	// the only 32-bit row needs Android 12L; on Android 10 that is an SDK problem, not a CPU one
 	row := `<div class="table-row headerFont"><a class="accent_color" href="/v">v</a> 1.0 BUNDLE armeabi-v7a Android 12L+ 320dpi</div>`
 	_, err := PickVariant(page(t, "<html>"+row+"</html>"), "1.0", 29, []string{"armeabi-v7a"})
-	if !errors.Is(err, ErrNotFound) || errors.Is(err, ErrNoBuild) {
+	if !errors.Is(err, ErrNotFound) || errors.Is(err, ErrNoBuild) || !errors.Is(err, ErrIncompatible) {
 		t.Errorf("got %v", err)
 	}
 }

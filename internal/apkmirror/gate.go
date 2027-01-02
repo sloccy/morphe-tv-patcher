@@ -133,7 +133,13 @@ func (g *Gate) checkBlocked() error {
 }
 
 // release ends a turn. A blocked result closes the gate for everyone; a success reopens it.
-func (g *Gate) release(err error) {
+func (g *Gate) release(err error) { g.end(err, true) }
+
+// sameApp marks requests made for an app that has just met a browser check. Another one is no
+// further sign that the whole site has turned us away, so it is not counted towards that.
+type sameApp struct{}
+
+func (g *Gate) end(err error, count bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	gap := g.MinGap
@@ -142,14 +148,16 @@ func (g *Gate) release(err error) {
 	}
 	g.nextAt = time.Now().Add(gap)
 	if errors.Is(err, ErrChallenge) {
-		g.challenges++
+		if count {
+			g.challenges++
+		}
 	} else {
 		g.challenges = 0
 	}
 	switch {
 	case err == nil:
 		g.strikes = 0
-	case errors.Is(err, ErrChallenge) && g.challenges < challengeLimit:
+	case errors.Is(err, ErrChallenge) && (!count || g.challenges < challengeLimit):
 		// one app's pages; everything else stays reachable
 	case errors.Is(err, flaresolverr.ErrUnavailable):
 		// our own sidecar is down; the site has said nothing
@@ -182,7 +190,7 @@ func (g *Gated) Page(ctx context.Context, url, referer string) (*Page, error) {
 		return nil, err
 	}
 	p, err := g.F.Page(ctx, url, referer)
-	g.G.release(err)
+	g.G.end(err, ctx.Value(sameApp{}) == nil)
 	return p, err
 }
 
